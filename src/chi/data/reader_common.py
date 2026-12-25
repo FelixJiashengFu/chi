@@ -25,6 +25,8 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from chi import _rust as _chi_rs
+
 
 __all__ = ["canonicalize_cell", "niggli_reduce_cell", "regularize_cell", "voigt6_to_3x3"]
 
@@ -46,6 +48,9 @@ def niggli_reduce_cell(cell: np.ndarray, eps_factor: float = 1e-5, max_iter: int
     form). Lattice symmetry leaves the usual residual ambiguity (a cubic cell has 48
     equivalent Niggli settings); rotation augmentation covers that class.
     """
+    rs_out = _chi_rs.niggli_reduce_cell(cell, eps_factor=eps_factor, max_iter=max_iter)
+    if rs_out is not None:
+        return rs_out
     a, b, c = (np.array(v, dtype=np.float64) for v in np.asarray(cell, dtype=np.float64).reshape(3, 3))
     vol = abs(float(np.linalg.det(np.stack([a, b, c]))))
     eps = eps_factor * vol ** (1.0 / 3.0)

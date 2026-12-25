@@ -23,9 +23,11 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import numpy as np
 import torch
 from nvalchemi.data import Batch
 
+from chi import _rust as _chi_rs
 from chi.data.batch import ChiBatch
 
 
@@ -110,89 +112,150 @@ def pack_batch(
     fmax_dropped = _fmax_filtered_samples(batch, batch_idx, num_real_samples, fmax_filter) if fmax_filter else []
     fmax_dropped_set = set(fmax_dropped) | set(nonfinite_dropped)
     kept_for_packing = [i for i in range(num_real_samples) if i not in fmax_dropped_set]
-    local_packs = _first_fit_decreasing_binpack([natoms_list[i] for i in kept_for_packing], max_atoms_per_pack)
-    packs = [[kept_for_packing[j] for j in pack] for pack in local_packs]
-    overflow_dropped: list[int] = []
-    if fixed_num_packs is not None:
-        if len(packs) > fixed_num_packs:
-            # Fail-soft: drop overflow packs rather than abort. Dropped samples
-            # leave the loss (atoms never placed, per-sample targets NaN'd below).
-            overflow_packs = packs[fixed_num_packs:]
-            overflow_dropped = sorted({idx for pack in overflow_packs for idx in pack})
+    num_nodes = int(positions.shape[0])
+    device = positions.device
+
+    rs_layout = _chi_rs.build_pack_layout(
+        np.asarray(natoms_list, dtype=np.int64),
+        batch_ptr.detach().cpu().numpy(),
+        np.asarray(kept_for_packing, dtype=np.int64),
+        max_atoms_per_pack,
+        fixed_num_packs,
+        num_nodes,
+    )
+    if rs_layout is not None:
+        sid_np, mask_np, p2f_np, f2p_np, overflow_dropped, raw_num_packs = rs_layout
+        if fixed_num_packs is not None and raw_num_packs > fixed_num_packs:
             logging.warning(
                 "Packing overflow: FFD produced %d packs but fixed_num_packs=%d; "
                 "dropping %d packs (%d samples). Lower data.packing.max_atoms_per_rank "
                 "or raise fixed_num_packs (= training.batch.micro_batch_size) to avoid.",
-                len(packs),
+                raw_num_packs,
                 fixed_num_packs,
-                len(packs) - fixed_num_packs,
+                raw_num_packs - fixed_num_packs,
                 len(overflow_dropped),
             )
-            packs = packs[:fixed_num_packs]
-        packs = packs + [[] for _ in range(fixed_num_packs - len(packs))]
-    # Every dropped sample (either reason) is masked / NaN'd below; the two counts stay
-    # separate for logging (overflow is a capacity problem, fmax a data filter).
-    dropped_sample_indices: list[int] = sorted(fmax_dropped_set | set(overflow_dropped))
-    num_samples_dropped = len(overflow_dropped)
-    num_samples_dropped_fmax = len(set(fmax_dropped) - set(nonfinite_dropped))
-    num_samples_dropped_nonfinite = len(nonfinite_dropped)
+        num_packs = int(sid_np.shape[0])
+        dropped_sample_indices: list[int] = sorted(fmax_dropped_set | set(overflow_dropped))
+        num_samples_dropped = len(overflow_dropped)
+        num_samples_dropped_fmax = len(set(fmax_dropped) - set(nonfinite_dropped))
+        num_samples_dropped_nonfinite = len(nonfinite_dropped)
 
-    num_packs = len(packs)
-    num_nodes = int(positions.shape[0])
-    device = positions.device
+        sample_id = torch.from_numpy(sid_np).to(device=device, dtype=torch.long)
+        atom_mask = torch.from_numpy(mask_np).to(device=device, dtype=torch.bool)
+        packed_to_flat_index = torch.from_numpy(p2f_np).to(device=device, dtype=torch.long)
+        flat_to_packed_index = torch.from_numpy(f2p_np).to(device=device, dtype=torch.long)
+        packed_atomic_numbers = atomic_numbers.new_zeros((num_packs, max_atoms_per_pack))
+        pos = positions.new_full((num_packs, max_atoms_per_pack, 3), pad_value)
+        batch_index = (
+            torch.arange(num_packs, dtype=torch.long, device=device)
+            .unsqueeze(1)
+            .expand(num_packs, max_atoms_per_pack)
+            .clone()
+        )
+        fixed = torch.zeros((num_packs, max_atoms_per_pack), dtype=torch.bool, device=device)
+        sample_mask = torch.zeros((num_samples,), dtype=torch.bool, device=device)
+        sample_mask[:num_real_samples] = True
+        if dropped_sample_indices:
+            sample_mask[torch.tensor(dropped_sample_indices, device=device, dtype=torch.long)] = False
+        natoms_out = natoms.new_zeros((num_samples,))
+        natoms_out[:num_real_samples] = natoms
 
-    packed_atomic_numbers = atomic_numbers.new_zeros((num_packs, max_atoms_per_pack))
-    pos = positions.new_full((num_packs, max_atoms_per_pack, 3), pad_value)
-    atom_mask = torch.zeros((num_packs, max_atoms_per_pack), dtype=torch.bool, device=device)
-    sample_id = torch.full((num_packs, max_atoms_per_pack), -1, dtype=torch.long, device=device)
-    packed_to_flat_index = torch.full((num_packs, max_atoms_per_pack), -1, dtype=torch.long, device=device)
-    flat_to_packed_index = torch.full((num_nodes,), -1, dtype=torch.long, device=device)
-    batch_index = (
-        torch.arange(num_packs, dtype=torch.long, device=device)
-        .unsqueeze(1)
-        .expand(num_packs, max_atoms_per_pack)
-        .clone()
-    )
-    fixed = torch.zeros((num_packs, max_atoms_per_pack), dtype=torch.bool, device=device)
-    sample_mask = torch.zeros((num_samples,), dtype=torch.bool, device=device)
-    sample_mask[:num_real_samples] = True
-    if dropped_sample_indices:
-        sample_mask[torch.tensor(dropped_sample_indices, device=device, dtype=torch.long)] = False
-    natoms_out = natoms.new_zeros((num_samples,))
-    natoms_out[:num_real_samples] = natoms
-
-    packed_node_fields = _pack_optional_node_fields(
-        batch,
-        num_packs=num_packs,
-        max_atoms_per_pack=max_atoms_per_pack,
-        pad_value=pad_value,
-    )
-
-    for pack_idx, pack in enumerate(packs):
-        offset = 0
-        for sample_idx in pack:
-            n_atoms = natoms_list[sample_idx]
-            node_start = int(batch_ptr[sample_idx].item())
-            node_stop = node_start + n_atoms
-            pack_slice = slice(offset, offset + n_atoms)
-            flat_slice = slice(node_start, node_stop)
-
-            sample_id[pack_idx, pack_slice] = sample_idx
-            atom_mask[pack_idx, pack_slice] = True
-
-            flat_indices = torch.arange(node_start, node_stop, dtype=torch.long, device=device)
-            packed_offsets = torch.arange(offset, offset + n_atoms, dtype=torch.long, device=device)
-            packed_to_flat_index[pack_idx, pack_slice] = flat_indices
-            flat_to_packed_index[flat_slice] = pack_idx * max_atoms_per_pack + packed_offsets
-
-            packed_atomic_numbers[pack_idx, pack_slice] = atomic_numbers[flat_slice]
-            pos[pack_idx, pack_slice] = positions[flat_slice]
+        packed_node_fields = _pack_optional_node_fields(
+            batch,
+            num_packs=num_packs,
+            max_atoms_per_pack=max_atoms_per_pack,
+            pad_value=pad_value,
+        )
+        if bool(atom_mask.any()):
+            valid_flat = packed_to_flat_index[atom_mask]
+            packed_atomic_numbers[atom_mask] = atomic_numbers[valid_flat]
+            pos[atom_mask] = positions[valid_flat]
             for name, packed_value in packed_node_fields.items():
-                packed_value[pack_idx, pack_slice] = batch[name][flat_slice]
+                packed_value[atom_mask] = batch[name][valid_flat]
             if "fixed" in packed_node_fields:
-                fixed[pack_idx, pack_slice] = packed_node_fields["fixed"][pack_idx, pack_slice].to(torch.bool)
+                fixed[atom_mask] = packed_node_fields["fixed"][atom_mask].to(torch.bool)
+    else:
+        local_packs = _first_fit_decreasing_binpack([natoms_list[i] for i in kept_for_packing], max_atoms_per_pack)
+        packs = [[kept_for_packing[j] for j in pack] for pack in local_packs]
+        overflow_dropped = []
+        if fixed_num_packs is not None:
+            if len(packs) > fixed_num_packs:
+                # Fail-soft: drop overflow packs rather than abort. Dropped samples
+                # leave the loss (atoms never placed, per-sample targets NaN'd below).
+                overflow_packs = packs[fixed_num_packs:]
+                overflow_dropped = sorted({idx for pack in overflow_packs for idx in pack})
+                logging.warning(
+                    "Packing overflow: FFD produced %d packs but fixed_num_packs=%d; "
+                    "dropping %d packs (%d samples). Lower data.packing.max_atoms_per_rank "
+                    "or raise fixed_num_packs (= training.batch.micro_batch_size) to avoid.",
+                    len(packs),
+                    fixed_num_packs,
+                    len(packs) - fixed_num_packs,
+                    len(overflow_dropped),
+                )
+                packs = packs[:fixed_num_packs]
+            packs = packs + [[] for _ in range(fixed_num_packs - len(packs))]
+        # Every dropped sample (either reason) is masked / NaN'd below; the two counts stay
+        # separate for logging (overflow is a capacity problem, fmax a data filter).
+        dropped_sample_indices = sorted(fmax_dropped_set | set(overflow_dropped))
+        num_samples_dropped = len(overflow_dropped)
+        num_samples_dropped_fmax = len(set(fmax_dropped) - set(nonfinite_dropped))
+        num_samples_dropped_nonfinite = len(nonfinite_dropped)
 
-            offset += n_atoms
+        num_packs = len(packs)
+        packed_atomic_numbers = atomic_numbers.new_zeros((num_packs, max_atoms_per_pack))
+        pos = positions.new_full((num_packs, max_atoms_per_pack, 3), pad_value)
+        atom_mask = torch.zeros((num_packs, max_atoms_per_pack), dtype=torch.bool, device=device)
+        sample_id = torch.full((num_packs, max_atoms_per_pack), -1, dtype=torch.long, device=device)
+        packed_to_flat_index = torch.full((num_packs, max_atoms_per_pack), -1, dtype=torch.long, device=device)
+        flat_to_packed_index = torch.full((num_nodes,), -1, dtype=torch.long, device=device)
+        batch_index = (
+            torch.arange(num_packs, dtype=torch.long, device=device)
+            .unsqueeze(1)
+            .expand(num_packs, max_atoms_per_pack)
+            .clone()
+        )
+        fixed = torch.zeros((num_packs, max_atoms_per_pack), dtype=torch.bool, device=device)
+        sample_mask = torch.zeros((num_samples,), dtype=torch.bool, device=device)
+        sample_mask[:num_real_samples] = True
+        if dropped_sample_indices:
+            sample_mask[torch.tensor(dropped_sample_indices, device=device, dtype=torch.long)] = False
+        natoms_out = natoms.new_zeros((num_samples,))
+        natoms_out[:num_real_samples] = natoms
+
+        packed_node_fields = _pack_optional_node_fields(
+            batch,
+            num_packs=num_packs,
+            max_atoms_per_pack=max_atoms_per_pack,
+            pad_value=pad_value,
+        )
+
+        for pack_idx, pack in enumerate(packs):
+            offset = 0
+            for sample_idx in pack:
+                n_atoms = natoms_list[sample_idx]
+                node_start = int(batch_ptr[sample_idx].item())
+                node_stop = node_start + n_atoms
+                pack_slice = slice(offset, offset + n_atoms)
+                flat_slice = slice(node_start, node_stop)
+
+                sample_id[pack_idx, pack_slice] = sample_idx
+                atom_mask[pack_idx, pack_slice] = True
+
+                flat_indices = torch.arange(node_start, node_stop, dtype=torch.long, device=device)
+                packed_offsets = torch.arange(offset, offset + n_atoms, dtype=torch.long, device=device)
+                packed_to_flat_index[pack_idx, pack_slice] = flat_indices
+                flat_to_packed_index[flat_slice] = pack_idx * max_atoms_per_pack + packed_offsets
+
+                packed_atomic_numbers[pack_idx, pack_slice] = atomic_numbers[flat_slice]
+                pos[pack_idx, pack_slice] = positions[flat_slice]
+                for name, packed_value in packed_node_fields.items():
+                    packed_value[pack_idx, pack_slice] = batch[name][flat_slice]
+                if "fixed" in packed_node_fields:
+                    fixed[pack_idx, pack_slice] = packed_node_fields["fixed"][pack_idx, pack_slice].to(torch.bool)
+
+                offset += n_atoms
 
     cell = _graph_field_or_default(
         batch,
@@ -973,6 +1036,9 @@ def _first_fit_decreasing_binpack(
     sizes: Sequence[int],
     max_bin_size: int,
 ) -> list[list[int]]:
+    rs_bins = _chi_rs.ffd_binpack(sizes, max_bin_size)
+    if rs_bins is not None:
+        return rs_bins
     sorted_indices = sorted(range(len(sizes)), key=lambda idx: (-sizes[idx], idx))
     bins: list[list[int]] = []
     bin_remaining: list[int] = []

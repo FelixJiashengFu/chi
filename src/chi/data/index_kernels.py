@@ -25,13 +25,162 @@ from __future__ import annotations
 import time
 from typing import Any
 
-import numba as nb
 import numpy as np
+
+from chi import _rust as _chi_rs
 
 from .index_cache import _local_topology, dataset_reader_fingerprint
 
 
 __all__ = ["build_index"]
+
+_NUMBA_KERNELS: dict[str, Any] | None = None
+
+
+def _get_numba_kernels() -> dict[str, Any]:
+    """Lazily compile Numba fallback kernels only when ``_chi_rs`` is absent or disabled."""
+    global _NUMBA_KERNELS
+    if _NUMBA_KERNELS is not None:
+        return _NUMBA_KERNELS
+    import numba as nb
+
+    @nb.njit(inline="always")
+    def _splitmix64(x):  # pragma: no cover - njit
+        z = x + np.uint64(0x9E3779B97F4A7C15)
+        z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+        z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+        return z ^ (z >> np.uint64(31))
+
+    @nb.njit(parallel=True)
+    def _assign_buckets_jit(n, seed, num_buckets, buckets):  # pragma: no cover - njit
+        s = np.uint64(seed)
+        p = np.uint64(num_buckets)
+        for i in nb.prange(n):
+            buckets[i] = _splitmix64(s ^ _splitmix64(np.uint64(i))) % p
+
+    @nb.njit
+    def _counts_to_offsets_jit(buckets, num_buckets):  # pragma: no cover - njit
+        offsets = np.zeros(num_buckets + 1, dtype=np.int64)
+        for i in range(buckets.shape[0]):
+            offsets[buckets[i] + 1] += 1
+        for b in range(num_buckets):
+            offsets[b + 1] += offsets[b]
+        return offsets
+
+    @nb.njit
+    def _scatter_jit(buckets, offsets, out):  # pragma: no cover - njit
+        cursor = offsets[:-1].copy()
+        for i in range(buckets.shape[0]):
+            b = buckets[i]
+            out[cursor[b]] = i
+            cursor[b] += 1
+
+    @nb.njit(parallel=True)
+    def _shuffle_buckets_jit(out, offsets, seed, num_buckets):  # pragma: no cover - njit
+        s = np.uint64(seed)
+        for b in nb.prange(num_buckets):
+            lo = offsets[b]
+            hi = offsets[b + 1]
+            bseed = s ^ _splitmix64(np.uint64(b))
+            for k in range(hi - lo - 1, 0, -1):
+                r = _splitmix64(bseed ^ np.uint64(k))
+                j = lo + np.int64(r % np.uint64(k + 1))
+                kk = lo + k
+                tmp = out[kk]
+                out[kk] = out[j]
+                out[j] = tmp
+
+    @nb.njit
+    def _scatter_payload_jit(buckets, offsets, payload, order_out, pay_out):  # pragma: no cover - njit
+        cursor = offsets[:-1].copy()
+        for i in range(buckets.shape[0]):
+            b = buckets[i]
+            p = cursor[b]
+            order_out[p] = i
+            pay_out[p] = payload[i]  # payload read sequentially in i -> no random gather
+            cursor[b] += 1
+
+    @nb.njit(parallel=True)
+    def _shuffle_buckets_payload_jit(order_out, pay_out, offsets, seed, num_buckets):  # pragma: no cover - njit
+        s = np.uint64(seed)
+        for b in nb.prange(num_buckets):
+            lo = offsets[b]
+            hi = offsets[b + 1]
+            bseed = s ^ _splitmix64(np.uint64(b))
+            for k in range(hi - lo - 1, 0, -1):
+                r = _splitmix64(bseed ^ np.uint64(k))
+                j = lo + np.int64(r % np.uint64(k + 1))
+                kk = lo + k
+                o = order_out[kk]
+                order_out[kk] = order_out[j]
+                order_out[j] = o
+                pv = pay_out[kk]
+                pay_out[kk] = pay_out[j]
+                pay_out[j] = pv
+
+    @nb.njit
+    def _count_bounds_jit(natoms, budget, cap, min_atoms):  # pragma: no cover - njit
+        n = natoms.shape[0]
+        num_batches = 0
+        samples_capped = 0
+        cur_count = 0
+        cur_sum = 0
+        for i in range(n):
+            atoms = natoms[i]
+            cap_hit = cur_count >= cap
+            budget_hit = cur_count > 0 and cur_sum + atoms > budget
+            if cap_hit or budget_hit:
+                if cap_hit:
+                    samples_capped += 1
+                if cur_sum >= min_atoms:
+                    num_batches += 1
+                cur_count = 1
+                cur_sum = atoms
+            else:
+                cur_count += 1
+                cur_sum += atoms
+        if cur_count > 0 and cur_sum >= min_atoms:
+            num_batches += 1
+        return num_batches, samples_capped
+
+    @nb.njit
+    def _fill_bounds_jit(natoms, budget, cap, min_atoms, starts, stops):  # pragma: no cover - njit
+        n = natoms.shape[0]
+        k = 0
+        cur_start = 0
+        cur_count = 0
+        cur_sum = 0
+        for i in range(n):
+            atoms = natoms[i]
+            cap_hit = cur_count >= cap
+            budget_hit = cur_count > 0 and cur_sum + atoms > budget
+            if cap_hit or budget_hit:
+                if cur_sum >= min_atoms:
+                    starts[k] = cur_start
+                    stops[k] = i
+                    k += 1
+                cur_start = i
+                cur_count = 1
+                cur_sum = atoms
+            else:
+                cur_count += 1
+                cur_sum += atoms
+        if cur_count > 0 and cur_sum >= min_atoms:
+            starts[k] = cur_start
+            stops[k] = n
+
+    _NUMBA_KERNELS = {
+        "assign_buckets": _assign_buckets_jit,
+        "counts_to_offsets": _counts_to_offsets_jit,
+        "scatter": _scatter_jit,
+        "shuffle_buckets": _shuffle_buckets_jit,
+        "scatter_payload": _scatter_payload_jit,
+        "shuffle_buckets_payload": _shuffle_buckets_payload_jit,
+        "count_bounds": _count_bounds_jit,
+        "fill_bounds": _fill_bounds_jit,
+    }
+    return _NUMBA_KERNELS
+
 
 # Chunk size for the bulk natoms gather: the vectorized metadata path allocates
 # several index-length temporaries (~6*8*N bytes for all N at once), so chunk it;
@@ -46,87 +195,6 @@ def _phase(label: str, t0: float) -> None:
         print(f"[chi sampler index]   {label}: {time.monotonic() - t0:.1f}s", flush=True)
 
 
-@nb.njit(inline="always")
-def _splitmix64(x):  # pragma: no cover - njit
-    z = x + np.uint64(0x9E3779B97F4A7C15)
-    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
-    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
-    return z ^ (z >> np.uint64(31))
-
-
-@nb.njit(parallel=True)
-def _assign_buckets_jit(n, seed, num_buckets, buckets):  # pragma: no cover - njit
-    s = np.uint64(seed)
-    p = np.uint64(num_buckets)
-    for i in nb.prange(n):
-        buckets[i] = _splitmix64(s ^ _splitmix64(np.uint64(i))) % p
-
-
-@nb.njit
-def _counts_to_offsets_jit(buckets, num_buckets):  # pragma: no cover - njit
-    offsets = np.zeros(num_buckets + 1, dtype=np.int64)
-    for i in range(buckets.shape[0]):
-        offsets[buckets[i] + 1] += 1
-    for b in range(num_buckets):
-        offsets[b + 1] += offsets[b]
-    return offsets
-
-
-@nb.njit
-def _scatter_jit(buckets, offsets, out):  # pragma: no cover - njit
-    cursor = offsets[:-1].copy()
-    for i in range(buckets.shape[0]):
-        b = buckets[i]
-        out[cursor[b]] = i
-        cursor[b] += 1
-
-
-@nb.njit(parallel=True)
-def _shuffle_buckets_jit(out, offsets, seed, num_buckets):  # pragma: no cover - njit
-    s = np.uint64(seed)
-    for b in nb.prange(num_buckets):
-        lo = offsets[b]
-        hi = offsets[b + 1]
-        bseed = s ^ _splitmix64(np.uint64(b))
-        for k in range(hi - lo - 1, 0, -1):
-            r = _splitmix64(bseed ^ np.uint64(k))
-            j = lo + np.int64(r % np.uint64(k + 1))
-            kk = lo + k
-            tmp = out[kk]
-            out[kk] = out[j]
-            out[j] = tmp
-
-
-@nb.njit
-def _scatter_payload_jit(buckets, offsets, payload, order_out, pay_out):  # pragma: no cover - njit
-    cursor = offsets[:-1].copy()
-    for i in range(buckets.shape[0]):
-        b = buckets[i]
-        p = cursor[b]
-        order_out[p] = i
-        pay_out[p] = payload[i]  # payload read sequentially in i -> no random gather
-        cursor[b] += 1
-
-
-@nb.njit(parallel=True)
-def _shuffle_buckets_payload_jit(order_out, pay_out, offsets, seed, num_buckets):  # pragma: no cover - njit
-    s = np.uint64(seed)
-    for b in nb.prange(num_buckets):
-        lo = offsets[b]
-        hi = offsets[b + 1]
-        bseed = s ^ _splitmix64(np.uint64(b))
-        for k in range(hi - lo - 1, 0, -1):
-            r = _splitmix64(bseed ^ np.uint64(k))
-            j = lo + np.int64(r % np.uint64(k + 1))
-            kk = lo + k
-            o = order_out[kk]
-            order_out[kk] = order_out[j]
-            order_out[j] = o
-            pv = pay_out[kk]
-            pay_out[kk] = pay_out[j]
-            pay_out[j] = pv
-
-
 # num_buckets fixed, not scaled with n: the scatter keeps one write cursor per
 # bucket, so a large count thrashes cache (65536 at 7B was far slower than 8192).
 # 8192 keeps cursors cache-resident; per-bucket Fisher-Yates handles the rest.
@@ -137,13 +205,17 @@ def _parallel_permutation(n: int, seed: int) -> np.ndarray:
     """Uniform, deterministic permutation of ``range(n)`` via a parallel bucket shuffle."""
     if n <= 1:
         return np.arange(max(0, n), dtype=np.int64)
+    rs_out = _chi_rs.parallel_permutation(n, seed)
+    if rs_out is not None:
+        return rs_out
+    nbk = _get_numba_kernels()
     buckets = np.empty(n, dtype=np.uint16)
-    _assign_buckets_jit(n, np.uint64(seed), _SHUFFLE_BUCKETS, buckets)
-    offsets = _counts_to_offsets_jit(buckets, _SHUFFLE_BUCKETS)
+    nbk["assign_buckets"](n, np.uint64(seed), _SHUFFLE_BUCKETS, buckets)
+    offsets = nbk["counts_to_offsets"](buckets, _SHUFFLE_BUCKETS)
     out = np.empty(n, dtype=np.int64)
-    _scatter_jit(buckets, offsets, out)
+    nbk["scatter"](buckets, offsets, out)
     del buckets
-    _shuffle_buckets_jit(out, offsets, np.uint64(seed) ^ np.uint64(0xD1B54A32D192ED03), _SHUFFLE_BUCKETS)
+    nbk["shuffle_buckets"](out, offsets, np.uint64(seed) ^ np.uint64(0xD1B54A32D192ED03), _SHUFFLE_BUCKETS)
     return out
 
 
@@ -157,14 +229,18 @@ def _shuffle_index_and_payload(payload: np.ndarray, seed: int) -> tuple[np.ndarr
     n = int(payload.shape[0])
     if n <= 1:
         return np.arange(max(0, n), dtype=np.int64), payload.copy()
+    rs_out = _chi_rs.shuffle_index_and_payload(payload, seed)
+    if rs_out is not None:
+        return rs_out
+    nbk = _get_numba_kernels()
     buckets = np.empty(n, dtype=np.uint16)
-    _assign_buckets_jit(n, np.uint64(seed), _SHUFFLE_BUCKETS, buckets)
-    offsets = _counts_to_offsets_jit(buckets, _SHUFFLE_BUCKETS)
+    nbk["assign_buckets"](n, np.uint64(seed), _SHUFFLE_BUCKETS, buckets)
+    offsets = nbk["counts_to_offsets"](buckets, _SHUFFLE_BUCKETS)
     order = np.empty(n, dtype=np.int64)
     pay_out = np.empty(n, dtype=payload.dtype)
-    _scatter_payload_jit(buckets, offsets, payload, order, pay_out)
+    nbk["scatter_payload"](buckets, offsets, payload, order, pay_out)
     del buckets
-    _shuffle_buckets_payload_jit(
+    nbk["shuffle_buckets_payload"](
         order, pay_out, offsets, np.uint64(seed) ^ np.uint64(0xD1B54A32D192ED03), _SHUFFLE_BUCKETS
     )
     return order, pay_out
@@ -263,65 +339,6 @@ def build_index(
     return flat_index, offsets, meta
 
 
-@nb.njit
-def _count_bounds_jit(natoms, budget, cap, min_atoms):  # pragma: no cover - njit
-    """Pass 1: count kept batches + cap-closures.
-
-    Identical greedy to ``ToolkitBatchSampler._prepare_batches``: cap checked before
-    budget; ``min_atoms`` drops a batch but the next still starts at the current sample.
-    """
-    n = natoms.shape[0]
-    num_batches = 0
-    samples_capped = 0
-    cur_count = 0
-    cur_sum = 0
-    for i in range(n):
-        atoms = natoms[i]
-        cap_hit = cur_count >= cap
-        budget_hit = cur_count > 0 and cur_sum + atoms > budget
-        if cap_hit or budget_hit:
-            if cap_hit:
-                samples_capped += 1
-            if cur_sum >= min_atoms:
-                num_batches += 1
-            cur_count = 1
-            cur_sum = atoms
-        else:
-            cur_count += 1
-            cur_sum += atoms
-    if cur_count > 0 and cur_sum >= min_atoms:
-        num_batches += 1
-    return num_batches, samples_capped
-
-
-@nb.njit
-def _fill_bounds_jit(natoms, budget, cap, min_atoms, starts, stops):  # pragma: no cover - njit
-    """Pass 2: fill the preallocated ``[start, stop)`` bounds (kept batches)."""
-    n = natoms.shape[0]
-    k = 0
-    cur_start = 0
-    cur_count = 0
-    cur_sum = 0
-    for i in range(n):
-        atoms = natoms[i]
-        cap_hit = cur_count >= cap
-        budget_hit = cur_count > 0 and cur_sum + atoms > budget
-        if cap_hit or budget_hit:
-            if cur_sum >= min_atoms:
-                starts[k] = cur_start
-                stops[k] = i
-                k += 1
-            cur_start = i
-            cur_count = 1
-            cur_sum = atoms
-        else:
-            cur_count += 1
-            cur_sum += atoms
-    if cur_count > 0 and cur_sum >= min_atoms:
-        starts[k] = cur_start
-        stops[k] = n
-
-
 def _greedy_offsets(
     kept_order: np.ndarray,
     kept_natoms: np.ndarray,
@@ -332,21 +349,27 @@ def _greedy_offsets(
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """First-fit atom-budget packing of ``kept_natoms`` -> (flat_index, offsets).
 
-    Two Numba-jitted passes (count batches, then fill bounds). Batches are contiguous
-    runs of ``kept_order``; with ``min_atoms == 0`` ``flat_index is kept_order`` and
-    ``offsets`` are the run boundaries. When ``min_atoms`` drops a batch the kept runs
-    are compacted so ``offsets`` stays CSR-clean.
+    Uses ``_chi_rs`` when available; falls back to two Numba-jitted passes (count
+    batches, then fill bounds). Batches are contiguous runs of ``kept_order``;
+    with ``min_atoms == 0`` ``flat_index is kept_order`` and ``offsets`` are the
+    run boundaries. When ``min_atoms`` drops a batch the kept runs are compacted
+    so ``offsets`` stays CSR-clean.
     """
     m = int(kept_natoms.shape[0])
     if m == 0:
         return kept_order, np.zeros(1, dtype=np.int64), 0
 
+    rs_out = _chi_rs.greedy_offsets(kept_order, kept_natoms, budget=budget, cap=cap, min_atoms=min_atoms)
+    if rs_out is not None:
+        return rs_out
+
+    nbk = _get_numba_kernels()
     natoms = np.ascontiguousarray(kept_natoms, dtype=np.int64)
     budget, cap, min_atoms = int(budget), int(cap), int(min_atoms)
-    num_batches, samples_capped = _count_bounds_jit(natoms, budget, cap, min_atoms)
+    num_batches, samples_capped = nbk["count_bounds"](natoms, budget, cap, min_atoms)
     starts = np.empty(int(num_batches), dtype=np.int64)
     stops = np.empty(int(num_batches), dtype=np.int64)
-    _fill_bounds_jit(natoms, budget, cap, min_atoms, starts, stops)
+    nbk["fill_bounds"](natoms, budget, cap, min_atoms, starts, stops)
 
     lengths = stops - starts
     offsets = np.empty(starts.shape[0] + 1, dtype=np.int64)
