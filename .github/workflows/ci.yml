@@ -3,7 +3,7 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
 jobs:
@@ -38,7 +38,9 @@ jobs:
 
       - name: Build and install chi-rs extension
         working-directory: chi-rs
-        run: maturin develop --release
+        run: |
+          maturin build --release --interpreter "$(which python)" --out target/wheels
+          python -m pip install --force-reinstall target/wheels/*.whl
 
       - name: Run license header checks
         run: python scripts/tools/check_license_header.py
