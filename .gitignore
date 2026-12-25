@@ -134,6 +134,7 @@ docs/**.json
 
 
 *.png
+!docs/figures/*.png
 slurm_logs/
 profiling/
 .claude/

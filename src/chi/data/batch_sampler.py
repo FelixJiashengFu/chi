@@ -29,6 +29,7 @@ from nvalchemi.data import Batch
 from torch.utils.data import DataLoader as TorchDataLoader
 from torch.utils.data import Sampler
 
+from chi import _rust as _chi_rs
 from chi.trainers.shared.distributed import all_reduce, get_rank, is_initialized
 
 
@@ -335,6 +336,18 @@ class ToolkitBatchSampler(Sampler[list[int]]):
         self.samples_capped = 0
 
         natoms_for_order = _bulk_sample_metadata(self.dataset, order)
+
+        rs_res = _chi_rs.prepare_batches_greedy(
+            order,
+            natoms_for_order,
+            max_atoms_per_rank=self.max_atoms_per_rank,
+            max_atoms_per_pack=self.max_atoms_per_pack,
+            min_atoms=self.min_atoms,
+            max_num_samples_per_batch=self.max_num_samples_per_batch,
+        )
+        if rs_res is not None:
+            batches, self.samples_filtered, self.samples_capped = rs_res
+            return batches
 
         for idx, atoms in zip(order, natoms_for_order):
             if atoms <= 0:

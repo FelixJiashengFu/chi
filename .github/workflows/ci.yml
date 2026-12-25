@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-and-python-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: chi-rs -> target
+
+      - name: Run Rust unit tests
+        working-directory: chi-rs
+        run: cargo test --lib
+
+      - name: Install CPU test dependencies and maturin
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install maturin pytest numpy numba omegaconf
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+
+      - name: Build and install chi-rs extension
+        working-directory: chi-rs
+        run: |
+          maturin build --release --interpreter "$(which python)" --out target/wheels
+          python -m pip install --force-reinstall target/wheels/*.whl
+
+      - name: Run license header checks
+        run: python scripts/tools/check_license_header.py
+
+      - name: Run pytest suite (chi-rs parity + license headers)
+        run: pytest -v tests/test_chi_rs.py tests/test_license_header.py
