@@ -7,10 +7,10 @@
 [![CI](https://github.com/FelixJiashengFu/chi/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/chi/actions/workflows/ci.yml)
 
 > [!TIP]
-> **📘 深度架构与源码解析文档 / Full Architecture & Code Deep Dive**：
-> 👉 **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — 包含「一页读懂论文、论文 ↔ 双仓库代码对照（`ASK-Berkeley/chi` + `nvalchemi-models@chi-model`）、单步迭代端到端张量追踪、论文损失 vs 代码实际损失、逐组件拆解、10 项精读发现与勘误，以及 `chi-rs` Rust 加速剖析」。
+> **📘 深度架构、数学证明与内核解析文档 / Full Architecture, Proofs & Kernel Deep Dive**：
+> 👉 **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — 包含「一页读懂论文、论文 ↔ 双仓库代码对照（`ASK-Berkeley/chi` + `nvalchemi-models@chi-model`）、单步迭代端到端张量追踪、论文损失 vs 代码实际损失、**$`C^2`$ 截断守恒证明与 `bf16x6` 误差界推导**、**`CompiledForceVjp` / 21-bit 希尔伯特重排 / 静态 Tile CSR / `StaticHaloExchange` 内核拆解**、12 项精读发现与勘误，以及 `chi-rs` Rust 加速剖析」。
 >
-> **EN:** Read **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** for the full one-page summary, paper ↔ two-repo code map (`ASK-Berkeley/chi` + `nvalchemi-models@chi-model`), tensor-by-tensor step walkthrough, paper-vs-code loss audit, 10 careful-read findings & errata, and `chi-rs` Rust acceleration details.
+> **EN:** Read **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** for the full one-page summary, paper ↔ two-repo code map, tensor-by-tensor step walkthrough, paper-vs-code loss audit, **$C^2$ cutoff conservation & `bf16x6` error-bound proofs**, **`CompiledForceVjp` / 21-bit Hilbert sort / static Tile CSR / `StaticHaloExchange` kernel breakdowns**, 12 verified findings & errata, and `chi-rs` Rust acceleration details.
 
 > [!NOTE]
 > 本分支为 [`ASK-Berkeley/chi`](https://github.com/ASK-Berkeley/chi) 的中英双语精读解析与可选 Rust CPU 加速分支：完整保留上游全部代码、配置、安装与用法，新增双语公式讲解（逐条核对论文、`chi` 与上游 `nvalchemi-models` 源码并标注勘误）、署名 CC BY 4.0 论文原图，以及带自动回退与逐位一致验证的 [`chi-rs/`](chi-rs/) 扩展。
@@ -23,13 +23,13 @@
 - **论文 / Paper**: [χ₀: Empirical Laws Guide Atomistic Modeling at Scale](https://arxiv.org/abs/2612.35451) (Qu et al., UC Berkeley ASK Lab & NVIDIA, Dec 2026)
 - **项目主页 / Project page**: <https://ask-berkeley.github.io/chi>
 - **上游模型代码与 CuTe 内核 / Model code & kernels**: [nvalchemi-models](https://github.com/NVIDIA/nvalchemi-models) (`nvalchemi_models.models.chi`; `uv.lock` 当前锁定 / currently pinned to [`EricZQu/nvalchemi-models@chi-model`](https://github.com/EricZQu/nvalchemi-models/tree/chi-model) `1a9cd4d`)
-- **架构精读文档 / Architecture deep dive**: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- **架构与内核精读文档 / Architecture & kernel deep dive**: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 
 ## 目录 / Table of Contents
 
 - [1. 一览 χ₀ 框架 / Framework Overview](#1-一览-χ-框架--framework-overview)
-- [2. 数学原理与源码核验 / Mathematics Verified Against Code](#2-数学原理与源码核验--mathematics-verified-against-code)
-- [3. 跨领域实验结果 / Cross-Domain Results](#3-跨领域实验结果--cross-domain-results)
+- [2. 数学原理、守恒证明与内核核验 / Mathematics, Proofs & Kernels](#2-数学原理守恒证明与内核核验--mathematics-proofs--kernels)
+- [3. 跨领域定量实验结果 / Cross-Domain Quantitative Results](#3-跨领域定量实验结果--cross-domain-quantitative-results)
 - [4. 精读勘误与论文↔代码差异 / Errata & Paper-vs-Code Discrepancies](#4-精读勘误与论文代码差异--errata--paper-vs-code-discrepancies)
 - [5. Rust CPU 热点加速 (`chi-rs`) / Rust Acceleration](#5-rust-cpu-热点加速-chi-rs--rust-acceleration)
 - [6. 安装 / Install](#6-安装--install)
@@ -49,37 +49,37 @@
 
 χ₀（Chi）是一个**无图（graph-free）Transformer 通用原子间势**，用**同一套主干权重**同时覆盖有机分子、电解质、催化固液界面与体相无机材料。与依赖固定邻域截断图、显式边特征和手工等变张量积的传统 MLIP 不同，χ₀ 将**数据配比（化学难度定律）**、**算力分配（IsoFLOP 缩放定律）**、**可学习的原子局域性注意力**与**硬件原生 Tensor Core 内核**作为统一整体来设计：
 
-- **无显式边特征**：直接在原子 token 上执行稠密注意力，通过可微包络从数据里为每一层自动学出 $`3\text{–}30\,\text{\AA}`$ 的感受野。
+- **无显式边特征**：直接在原子 token 上执行稠密注意力，通过可微包络从数据里为每一层自动学出 3–30 Å 的感受野。
 - **速度–精度新帕累托前沿**：1.62B Teacher 在 OMol25 上以与 UMA 相当的速度取得约 **2× 更低**的能量 MAE；蒸馏出的 74M Small 学生在多项基准上比 UMA-1.2 **快近 10 倍且更准**。
-- **高硬件利用率与十亿原子规模**：在 32× B300 上训练达 **35% MFU**（最高达 UMA 的 **50×**），并通过自定义 `bf16x6`/`bf16x3` CuTe 内核与多卡空间域分解完成 **10 亿原子水滴**动力学模拟。
+- **高硬件利用率与十亿原子规模**：在 32× B300 上训练达 **35% MFU**（最高达 UMA 的 **50×**），并通过自定义 `bf16x6`/`bf16x3` CuTe 内核、21-bit 3D 希尔伯特重排、静态 Tile CSR 与多卡 `StaticHaloExchange` 完成 **10 亿原子水滴**动力学模拟。
 
 ### EN
 
 χ₀ (Chi) is a **graph-free Transformer universal interatomic potential** that models molecules, electrolytes, catalytic solid–liquid interfaces, and bulk inorganic materials with a **single set of backbone weights**. Rather than hand-engineering fixed neighbor graphs, edge states, and specialized equivariant tensor products, χ₀ co-designs **difficulty-guided data sampling**, **IsoFLOP compute scaling**, **learned atomic locality**, and **Tensor-Core-native numerical kernels**:
 
-- **No stored edge features:** Dense Transformer attention acts directly on atomic tokens, with differentiable cutoffs learning per-layer receptive fields spanning $`3\text{–}30\,\text{\AA}`$ from data.
+- **No stored edge features:** Dense Transformer attention acts directly on atomic tokens, with differentiable cutoffs learning per-layer receptive fields spanning 3–30 Å from data.
 - **New speed–accuracy Pareto frontier:** The 1.62B Teacher achieves **~2× lower** energy MAE than UMA on OMol25 at matched simulation speed, while the distilled 74M Small student runs **nearly 10× faster** than UMA-1.2 with higher accuracy across multiple benchmarks.
-- **Hardware-native scale:** Sustains **35% MFU** on 32× NVIDIA B300 GPUs (up to **50×** UMA's MFU) and scales via custom `bf16x6`/`bf16x3` CuTe kernels and domain decomposition to **1 billion atoms of liquid water**.
+- **Hardware-native scale:** Sustains **35% MFU** on 32× NVIDIA B300 GPUs (up to **50×** UMA's MFU) and scales via custom `bf16x6`/`bf16x3` CuTe kernels, 21-bit 3D Hilbert sorting, static Tile CSR, and `StaticHaloExchange` to **1 billion atoms of liquid water**.
 
 ![Figure 1: chi0 framework overview and speed-accuracy Pareto frontier](docs/figures/fig01_overview.png)
 *图 1 / Figure 1：χ₀ 整体框架（算力缩放定律、化学难度采样、无图可学习局域性架构）与 OMol25 / X23b / 液体密度 / 催化基准的速度–精度帕累托前沿。 / Overview of the χ₀ framework (compute scaling laws, difficulty-guided sampling, graph-free learned locality) and the resulting speed–accuracy Pareto frontier across OMol25, X23b, liquid densities, and catalysis. 来源 / Source: Qu et al. (2026), [arXiv:2612.35451](https://arxiv.org/abs/2612.35451), Fig. 1, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
 
 ```mermaid
 flowchart LR
-    D["CommonChem (543M structs / 37B atoms)"] --> P["Niggli + SO(3) + Static FFD Pack [P, 350]"]
-    P --> E["DispBasis Moments (6A & 30A) + Z / D_t / Q,S"]
+    D["CommonChem (543M structs / 37B atoms)"] --> P["Niggli + SO(3) + Static FFD Pack [P=58, 350]"]
+    P --> E["DispBasis Moments (6A and 30A) + Z / D_t / Q,S"]
     E --> T["20x Transformer (12 Short-Range List + 12 Long-Range Dense)"]
-    T --> H["Multi-LoT SwiGLU Heads -> fp64 E (+ Autograd F, S)"]
-    H --> S["Distillation (L/M/S) & 1h LoRA (r2SCAN) & 1B-Atom DD"]
+    T --> H["Multi-LoT SwiGLU Heads → fp64 E (+ CompiledForceVjp / Autograd F, S)"]
+    H --> S["Distillation (L/M/S) + 1h LoRA (r2SCAN) + 1B-Atom DD"]
 ```
 
 ---
 
-## 2. 数学原理与源码核验 / Mathematics Verified Against Code
+## 2. 数学原理、守恒证明与内核核验 / Mathematics, Proofs & Kernels
 
-> 本节所有公式均已逐条核对 `arXiv:2612.35451`、`ASK-Berkeley/chi` 与上游 `nvalchemi_models.models.chi`（`chi-model` 分支）。完整张量形状与行号索引见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+> 本节所有公式均已逐条核对 `arXiv:2612.35451`、`ASK-Berkeley/chi` 与上游 `nvalchemi_models.models.chi`（`chi-model` 分支）。完整导数证明、误差界与逐行代码索引见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 >
-> **EN:** Every equation below has been cross-checked against `arXiv:2612.35451`, `ASK-Berkeley/chi`, and upstream `nvalchemi_models.models.chi` (`chi-model`). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for full file/line provenance.
+> **EN:** Every equation below has been cross-checked against `arXiv:2612.35451`, `ASK-Berkeley/chi`, and upstream `nvalchemi_models.models.chi` (`chi-model`). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for full derivations, proofs, and line-level provenance.
 
 ### 2.1 无图几何矩与化学嵌入 / Graph-Free Geometric & Chemical Embedding
 
@@ -96,21 +96,21 @@ n_{im} = \sum_{j, L} \varepsilon\!\left(\frac{d_{ijL}}{r_c}\right)\phi_m(d_{ijL}
 ```
 
 #### 中文
-在第一层注意力之前，每个原子 $`i`$ 将局部邻域位移 $`\mathbf{r}_{ijL} = \mathbf{x}_j + L - \mathbf{x}_i`$（$`d_{ijL} = \lVert \mathbf{r}_{ijL} \rVert_2`$）直接收缩为零阶密度矩 $`n_{im}`$ 和一阶向量矩 $`\mathbf{m}_{im} \in \mathbb{R}^3`$，**全程不存储边状态**（论文 Eq. 12–17，`disp_basis.py` & `_network.py`）。代码对 $`r_{\max} = 6\,\text{\AA}`$ 与 $`30\,\text{\AA}`$ 两组（每组 $`M = 128`$ 个等距高斯径向基，周期体系将 30 Å 组置零）分别收缩为 $`\mathbf{s}_i \in \mathbb{R}^{512}`$ 与 $`V_i \in \mathbb{R}^{512 \times 3}`$，拼接后经两层 SiLU MLP 得到 $`\mathbf{g}_i \in \mathbb{R}^d`$，再与元素查表 $`E_{Z_i}`$、数据集嵌入 $`D_t`$ 及全局电荷–自旋嵌入 $`\mathbf{c}`$ 融合（$`\mathrm{N}`$ 表示 RMSNorm，$`\sigma`$ 表示 SiLU）。
+在第一层注意力之前，每个原子 $`i`$ 将局部邻域位移 $`\mathbf{r}_{ijL} = \mathbf{x}_j + L - \mathbf{x}_i`$（$`d_{ijL} = \lVert \mathbf{r}_{ijL} \rVert_2`$）直接收缩为零阶密度矩 $`n_{im}`$ 和一阶向量矩 $`\mathbf{m}_{im} \in \mathbb{R}^3`$，**全程不存储边状态**（论文 Eq. 12–17，`disp_basis.py` & `_network.py`）。代码对 $`r_{\max} = 6\,\text{Å}`$ 与 $`30\,\text{Å}`$ 两组（每组 $`M = 128`$ 个等距高斯径向基，周期体系将 30 Å 组置零）分别收缩为 $`\mathbf{s}_i \in \mathbb{R}^{512}`$ 与 $`V_i \in \mathbb{R}^{512 \times 3}`$，拼接后经两层 SiLU MLP 得到 $`\mathbf{g}_i \in \mathbb{R}^d`$，再与元素查表 $`E_{Z_i}`$、数据集嵌入 $`D_t`$ 及全局电荷–自旋嵌入 $`\mathbf{c}`$ 融合（$`\mathrm{N}`$ 表示 RMSNorm，$`\sigma`$ 表示 SiLU）。
 
-> **源码核验细节**：`_fairchem_charge_spin.py` L67 将未标注自旋（`spin == 0`）替换为哨兵值 **`-100.0`** 以区分闭壳单重态；此外底层 `ChiModel._tensor_batch` 接受 `spin = 2S`（`0` 为单重态），而高层 `ChiToolkitModel`/`ChiCalculator` 接受自旋多重度 `2S + 1`（`1` 为单重态）。
+> **源码核验细节**：(1) `_geometry/lattice_geom.py:wrap_positions` 在进入几何计算前先在 **fp64** 下闭式折叠周期坐标（避免远距离原子在 fp32 相减产生高达 `1.7e-3 eV/Å` 的舍入漂移）；(2) `_fairchem_charge_spin.py` L67 将未标注自旋（`spin == 0`）替换为哨兵值 **`-100.0`** 以区分闭壳单重态；(3) 底层 `ChiModel._tensor_batch` 接受 `spin = 2S`（`0` = 单重态），高层 `ChiToolkitModel`/`ChiCalculator` 接受多重度 `2S + 1`（`1` = 单重态）。
 
 #### EN
-Before the first attention block, each atom $`i`$ contracts neighbor displacements $`\mathbf{r}_{ijL} = \mathbf{x}_j + L - \mathbf{x}_i`$ ($`d_{ijL} = \lVert \mathbf{r}_{ijL} \rVert_2`$) directly into zeroth density moments $`n_{im}`$ and first vector moments $`\mathbf{m}_{im} \in \mathbb{R}^3`$ with **no edge tensors stored** (Paper Eqs. 12–17, `disp_basis.py` & `_network.py`). Across two cutoff groups ($`r_{\max} = 6\,\text{\AA}`$ and $`30\,\text{\AA}`$, $`M = 128`$ evenly spaced Gaussians each; 30 Å group zeroed on periodic inputs), moments contract into $`\mathbf{s}_i \in \mathbb{R}^{512}`$ and $`V_i \in \mathbb{R}^{512 \times 3}`$, pass through a 2-layer SiLU MLP to yield $`\mathbf{g}_i \in \mathbb{R}^d`$, and fuse with element lookup $`E_{Z_i}`$, dataset vector $`D_t`$, and global charge–spin embedding $`\mathbf{c}`$ ($`\mathrm{N}`$ = RMSNorm, $`\sigma`$ = SiLU).
+Before the first attention block, each atom $`i`$ contracts neighbor displacements $`\mathbf{r}_{ijL} = \mathbf{x}_j + L - \mathbf{x}_i`$ ($`d_{ijL} = \lVert \mathbf{r}_{ijL} \rVert_2`$) directly into zeroth density moments $`n_{im}`$ and first vector moments $`\mathbf{m}_{im} \in \mathbb{R}^3`$ with **no edge tensors stored** (Paper Eqs. 12–17, `disp_basis.py` & `_network.py`). Across two cutoff groups ($`r_{\max} = 6\,\text{Å}`$ and $`30\,\text{Å}`$, $`M = 128`$ evenly spaced Gaussians each; 30 Å group zeroed on periodic inputs), moments contract into $`\mathbf{s}_i \in \mathbb{R}^{512}`$ and $`V_i \in \mathbb{R}^{512 \times 3}`$, pass through a 2-layer SiLU MLP to yield $`\mathbf{g}_i \in \mathbb{R}^d`$, and fuse with element lookup $`E_{Z_i}`$, dataset vector $`D_t`$, and global charge–spin embedding $`\mathbf{c}`$ ($`\mathrm{N}`$ = RMSNorm, $`\sigma`$ = SiLU).
 
-> **Code detail:** `_fairchem_charge_spin.py` L67 maps unspecified spin (`spin == 0`) to sentinel **`-100.0`** to separate unlabeled periodic systems from closed-shell singlets. Note also the API split: low-level `ChiModel._tensor_batch` expects `spin = 2S` (`0` = singlet), whereas `ChiToolkitModel`/`ChiCalculator` expect spin multiplicity `2S + 1` (`1` = singlet).
+> **Code details:** (1) `lattice_geom.py:wrap_positions` wraps periodic coordinates in **fp64** before fp32 geometry kernels (preventing `1.2e-4`–`1.7e-3 eV/Å` cancellation error); (2) `_fairchem_charge_spin.py` L67 maps unspecified spin (`spin == 0`) to sentinel **`-100.0`**; (3) low-level `ChiModel._tensor_batch` expects `spin = 2S` (`0` = singlet), whereas `ChiToolkitModel`/`ChiCalculator` expect spin multiplicity `2S + 1` (`1` = singlet).
 
 ---
 
-### 2.2 可学习局域性注意力与方向值 / Learned-Locality Attention & Directional Values
+### 2.2 可学习局域性注意力、$`C^2`$ 光滑性与单层数据流 / Learned-Locality Attention & $`C^2`$ Smoothness
 
 ```math
-\varepsilon(x) = (1 - x^{\alpha})^{\beta}\;\mathbf{1}_{x < 1}, \qquad t(d; r_c, \delta) = 1 - (3u^2 - 2u^3), \qquad u = \operatorname{clip}\!\left(\frac{d - (r_c - \delta)}{\delta},\; 0,\; 1\right),\quad \delta = 0.5\,\text{\AA}
+\varepsilon(x) = (1 - x^{\alpha})^{\beta}\;\mathbf{1}_{x \lt 1}, \qquad t(d; r_c, \delta) = 1 - (3u^2 - 2u^3), \qquad u = \operatorname{clip}\!\left(\frac{d - (r_c - \delta)}{\delta},\; 0,\; 1\right),\quad \delta = 0.5\,\text{Å}
 ```
 
 ```math
@@ -118,28 +118,38 @@ C_{ijL} = \sum_{\rho=1}^{4} \sum_{\alpha=1}^{16} u_i^{\rho\alpha} w_j^{\rho\alph
 ```
 
 ```math
-w_{ijL} = \exp\!\Big(m\big(1 - \varepsilon(d_{ijL}/r_c)\big) + t(d_{ijL})\operatorname{cap}_{9,1}(C_{ijL})\Big), \qquad b_{ij} = \max\!\left(\log \sum_{L:\,\varepsilon > 0} w_{ijL},\; m\right), \qquad m = -23
+w_{ijL} = \exp\!\Big(m\big(1 - \varepsilon(d_{ijL}/r_c)\big) + t(d_{ijL})\operatorname{cap}_{9,1}(C_{ijL})\Big), \qquad b_{ij} = \max\!\left(\log \sum_{L:\,\varepsilon \gt 0} w_{ijL},\; m\right), \qquad m = -23
 ```
 
 ```math
-z_{ij} = \begin{cases} t\!\left(\min_{L:\,\varepsilon > 0} d_{ijL}\right)\operatorname{cap}_{8,2}(x_{ij}) + b_{ij}, & \exists\, L:\, d_{ijL} < r_c \\ -10^4, & \text{otherwise} \end{cases}
+z_{ij} = \begin{cases} t\!\left(\min_{L:\,\varepsilon \gt 0} d_{ijL}\right)\operatorname{cap}_{8,2}(x_{ij}) + b_{ij}, & \exists\, L:\, d_{ijL} \lt r_c \\ -10^4, & \text{otherwise} \end{cases}
+```
+
+```mermaid
+flowchart LR
+    H["h (d=2048)"] --> N1["Pre-RMSNorm → QKV (3072) + QK-RMSNorm"]
+    N1 --> SR["12 Short-Range List Heads (≤6A): Gate C_ijL + b_ij + 19→24 Dir-Values"]
+    N1 --> LR["12 Long-Range Dense Heads (≤30A, mol only): Taper + Envelope"]
+    SR --> OP["o_proj (3072→2048) + dir_value_proj_weight → Post-RMSNorm + Res"]
+    LR --> OP
+    OP --> MLP["Pre-RMSNorm → SwiGLU (4d=8192) → Post-RMSNorm + Res"]
 ```
 
 #### 中文
-每层 Transformer 将 $`H`$ 个头（`head_dim = 128`）均分为**短程 list 头**（$`r_c \le 6\,\text{\AA}`$，所有体系启用）和**长程 dense 头**（$`r_c \le 30\,\text{\AA}`$，仅非周期分子启用）。论文 Eq. (1)–(4) 给出核心框架，而实际代码（`_layers/attention/cutoff.py`, `features.py`, `gate_clamp.py`）包含如下精确实现：
+每层 Transformer 将 $`H`$ 个头（`head_dim = 128`）均分为**短程 list 头**（$`r_c \le 6\,\text{Å}`$，所有体系启用）和**长程 dense 头**（$`r_c \le 30\,\text{Å}`$，仅非周期分子启用）。源码（`cutoff.py`, `features.py`, `gate_clamp.py`, `_fairchem_envelope.py`）对 NVE 能量守恒与 GPU 性能的深层保证体现在四点：
 
-- **径向–角向门控（仅短程头）**：4 个高斯壳（中心 `[0.75, 2.25, 3.75, 5.25]` Å，$`\sigma = 0.75\,\text{\AA}`$）× 16 个未归一化实立体谐波（$`\ell \le 3`$）= 64 维基函数，由投影 $`u_i, w_j`$（其中仅 $`W_u`$ / `rad_q` 零初始化，`rad_k` 保持正态初始化）加权。
-- **非对称 $`C^1`$ 软钳位 + 硬掩码**：内容打分 $`x_{ij} = \frac{\mathrm{N}(q_i)\cdot\mathrm{N}(k_j)}{\sqrt{d_h}}`$ 用**拐点 8、宽 2** 钳位 $`\operatorname{cap}_{8,2}`$ 至 $`\pm 10`$；门控 $`C_{ijL}`$ 用**拐点 9、宽 1** 钳位 $`\operatorname{cap}_{9,1}`$ 至 $`\pm 10`$；超出 $`r_c`$ 赋予硬掩码 `-1e4`，确保权重精确归零，支持大体系精确 $`\mathcal{O}(N)`$ 分块稀疏推理。
-- **19 维方向值（仅短程头，Eq. 20）**：将注意力权重 $`a_{ij}`$ 作用在跨周期像加权平均后的 1–3 阶笛卡尔单项式 $`\bar{\mathbf{p}}(\mathbf{r}_{ij}) \in \mathbb{R}^{19}`$ 上（**10 个三次项乘 `1/36`**，GPU 内核按 `DIR_VALUE_PAD = 8` 零填充至 **24 通道**对齐），经零初始化线性投影 `dir_value_proj_weight` 加回注意力输出投影 `o_proj` 后的结果。
-- **双归一化残差块与包络热启（Eq. 18–19）**：$`\mathbf{h}' = \mathbf{h} + \mathrm{N}(\mathrm{Attn}(\mathrm{N}(\mathbf{h})))`$，$`\mathbf{h}'' = \mathbf{h}' + \mathrm{N}(\mathrm{SwiGLU}(\mathrm{N}(\mathbf{h}')))`$（MLP 隐宽 $`4d`$）。**源码核验**：$`\alpha, \beta`$ 通过 `softplus` 参数化并钳位在 `[3.0, 9.0]`；正式预训练配置 `commonchem.yaml` 从 100k 步先导实验导出的 `envelope_100k.json` 热启（而非纯 5 Å），守恒阶段以 `peak_lr: 1e-12` 冻结包络。
+- **为何 $`\alpha, \beta \in [3.0, 9.0]`$ 保证 $`C^2`$ 光滑**：对 $`\varepsilon(x) = (1 - x^\alpha)^\beta`$ 求二阶导可见因子 $`(1 - x^\alpha)^{\beta - 2}`$，因此 $`\beta \ge 3`$ 严格保证 $`\varepsilon(1^-) = \varepsilon'(1^-) = \varepsilon''(1^-) = 0`$——原子进出截断球时**不仅力连续，连 Hessian / 声子动力学矩阵也连续**（完整导数推导见 [`docs/ARCHITECTURE.md#6`](docs/ARCHITECTURE.md#6-第一性原理数学推导与数值误差证明--first-principles-proofs--error-analysis)）。
+- **为何 $`m = -23`$ 无缝衔接 `-1e4` 硬掩码**：当 $`d_{ijL} \to r_c^-`$ 时 $`t'(r_c) = 0`$ 且 $`w_{ijL} \to e^{-23} \approx 1.03 \times 10^{-10}`$，越过截断球切换到硬掩码 `-1e4` 造成的权重跳变低于 fp32 精度三个数量级，从而支撑精确 $`\mathcal{O}(N)`$ 稀疏分块推理。
+- **非对称 $`C^1`$ 软钳位与单侧零初始化**：内容打分 $`x_{ij} = \mathrm{N}(q_i)\cdot\mathrm{N}(k_j)/\sqrt{d_h}`$ 用**拐点 8、宽 2** 钳位 $`\operatorname{cap}_{8,2}`$，径向–角向门控 $`C_{ijL}`$（4 高斯壳 `[0.75, 2.25, 3.75, 5.25]` Å × 16 未归一化实立体谐波 = 64 基函数）用**拐点 9、宽 1** 钳位 $`\operatorname{cap}_{9,1}`$（拐点斜率均为 $`\operatorname{sech}^2(0) = 1`$），仅 $`W_u`$（`rad_q`）零初始化（`rad_k` 正态初始化以保证首步梯度非零）。
+- **19→24 对齐方向值与包络热启**：19 维 1–3 阶单项式中 **10 个三次项乘 `1/36`**；内核按 `DIR_VALUE_PAD = 8` 补零至 **24 通道**（`lattice_geom.py` L75–78 注明此举专门避开 `C = 19` 触发 CUTLASS `align1` 与反向 MAGMA `sgemm` 回退），经零初始化 `dir_value_proj_weight` 加在 **`o_proj` 输出之后**。正式预训练 `commonchem.yaml` 从 100k 先导 `envelope_100k.json` 热启，守恒阶段以 `peak_lr: 1e-12` 冻结。
 
 #### EN
-Each layer splits its $`H`$ heads (`head_dim = 128`) equally into **short-range list heads** ($`r_c \le 6\,\text{\AA}`$, all systems) and **long-range dense heads** ($`r_c \le 30\,\text{\AA}`$, molecules only). Beyond Paper Eqs. (1)–(4), `cutoff.py`, `features.py`, and `gate_clamp.py` implement:
+Each layer splits its $`H`$ heads (`head_dim = 128`) equally into **short-range list heads** ($`r_c \le 6\,\text{Å}`$, all systems) and **long-range dense heads** ($`r_c \le 30\,\text{Å}`$, molecules only). Four key mechanisms in `cutoff.py`, `features.py`, `gate_clamp.py`, and `_fairchem_envelope.py` guarantee both NVE conservation and Tensor Core efficiency:
 
-- **Radial–angular gate (short-range heads only):** 4 Gaussian shells centered at `[0.75, 2.25, 3.75, 5.25]` Å ($`\sigma = 0.75\,\text{\AA}`$) crossed with 16 unnormalized real solid harmonics ($`\ell \le 3`$) = 64 basis functions, weighted by projections $`u_i, w_j`$ (only $`W_u`$ / `rad_q` is zero-initialized; `rad_k` keeps normal init).
-- **Asymmetric $`C^1`$ soft clamps & hard mask:** Content score $`x_{ij} = \mathrm{N}(q_i)\cdot\mathrm{N}(k_j)/\sqrt{d_h}`$ uses **knee 8, width 2** ($`\operatorname{cap}_{8,2}`$), while gate $`C_{ijL}`$ uses **knee 9, width 1** ($`\operatorname{cap}_{9,1}`$), both asymptotic to $`\pm 10`$. Periodic images are combined via LogSumExp bias $`b_{ij}`$ with floor $`m = -23`$; pairs outside $`r_c`$ receive hard mask `-1e4`, guaranteeing exact $`\mathcal{O}(N)`$ sparse tiled inference.
-- **19-monomial directional values (short-range heads, Eq. 20):** Attention-weighted moments of the 19 degree 1–3 Cartesian monomials (image-averaged with $`w_{ijL}`$), with the **10 cubic monomials scaled by `1/36`** and aligned to **24 channels** (`DIR_VALUE_PAD = 8`) in GPU kernels; zero-initialized `dir_value_proj_weight` adds the projected moments to the **post-`o_proj` attention output**.
-- **Pre/Post-RMSNorm residual block & envelope init (Eqs. 18–19):** $`\mathbf{h}' = \mathbf{h} + \mathrm{N}(\mathrm{Attn}(\mathrm{N}(\mathbf{h})))`$, $`\mathbf{h}'' = \mathbf{h}' + \mathrm{N}(\mathrm{SwiGLU}(\mathrm{N}(\mathbf{h}')))`$ with $`4d`$ MLP width. `softplus`-parameterized $`\alpha, \beta`$ are clamped to `[3.0, 9.0]`; `commonchem.yaml` warm-starts cutoffs from the 100k-step pilot `envelope_100k.json` (rather than flat 5 Å) and freezes them in conservative fine-tuning via `peak_lr: 1e-12`.
+- **$C^2$ smoothness from $`\alpha, \beta \in [3.0, 9.0]`$:** Because $`\varepsilon''(x) \propto (1 - x^\alpha)^{\beta - 2}`$, $`\beta \ge 3`$ ensures $`\varepsilon(1^-) = \varepsilon'(1^-) = \varepsilon''(1^-) = 0`$—giving continuous forces **and** continuous Hessians / phonons at $`r_c`$ (full proof in [`docs/ARCHITECTURE.md#6`](docs/ARCHITECTURE.md#6-第一性原理数学推导与数值误差证明--first-principles-proofs--error-analysis)).
+- **Seamless $`m = -23`$ to `-1e4` transition:** As $`d_{ijL} \to r_c^-`$, $`t'(r_c) = 0`$ and $`w_{ijL} \to e^{-23} \approx 1.03 \times 10^{-10}`$ (3 orders of magnitude below fp32 epsilon), enabling exact $`\mathcal{O}(N)`$ block-sparse attention with zero observable NVE jump.
+- **Asymmetric $`C^1`$ soft clamps & one-sided zero-init:** Content score $`x_{ij}`$ uses **knee 8, width 2** ($`\operatorname{cap}_{8,2}`$), while gate $`C_{ijL}`$ (4 Gaussian shells `[0.75, 2.25, 3.75, 5.25]` Å × 16 unnormalized real solid harmonics = 64 basis functions) uses **knee 9, width 1** ($`\operatorname{cap}_{9,1}`$), both with $`\operatorname{sech}^2(0) = 1`$ slope continuity; only `rad_q` ($`W_u`$) is zero-initialized.
+- **19→24 aligned directional values & envelope init:** The 10 cubic monomials in $`\mathbf{d}_i`$ are scaled by **`1/36`**; kernels zero-pad 19 channels to **24** (`DIR_VALUE_PAD = 8`) specifically to avoid `align1` CUTLASS and MAGMA `sgemm` backward fallback (`lattice_geom.py` L75–78), adding zero-initialized `dir_value_proj_weight` **after `o_proj`**. `commonchem.yaml` warm-starts from `envelope_100k.json` and freezes cutoffs in conservative FT via `peak_lr: 1e-12`.
 
 ![Figure 8: chi0 learned locality across layers](docs/figures/fig08_learned_locality.png)
 *图 8 / Figure 8：χ₀ 各层自动学习到的截断半径分布（a，短程与长程头在不同层自发分化为 <4 Å 到 30 Å）及不同层在分子上的注意力连接强度可视化（b）。 / Layerwise learned cutoffs (a, diversifying from <4 Å to 30 Å across layers) and attention strength visualizations on a molecule (b). 来源 / Source: Qu et al. (2026), [arXiv:2612.35451](https://arxiv.org/abs/2612.35451), Fig. 8, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
@@ -150,11 +160,11 @@ Each layer splits its $`H`$ heads (`head_dim = 128`) equally into **short-range 
 
 #### 中文
 1. **化学难度采样定律（CommonChem，5.43 亿结构 / 370 亿原子）**：先在各子集等原子数配比下训 100k 步，对各子集误差曲线拟合幂律并预测达到“现有最优基线一半误差”所需步数（例如 OMol25 大多数分子子集约需 OMat24 晶体的 **10×** 步数），再结合轨迹冗余度折扣给出整数重复权重 $`w`$（Table 7）。结果将 ωB97M-V / PBE / RPBE 的原子占比从原始的 **20% / 31% / 49%** 调整为采样后的 **61% / 15% / 24%**。
-2. **IsoFLOP 算力缩放定律**：在总算力 $`C = 6ND \in [3\times 10^{19},\, 3\times 10^{21}]`$ FLOPs 上扫描 72M–3.3B 模型，验证损失沿 $`\log N`$ 呈抛物线，极小值外推到 $`\mathcal{O}(10^{22})`$ FLOPs 得出最优参数量约 **1.6B**（分子偏好 1.5B，周期体系偏好 2.3B），从而确定 **1.62B Teacher**。同时，**未被写入损失的物理性质**——旋转输入下的力余弦相似度（学习到的等变性）以及直接力场 Jacobian 反对称/对称比（学习到的守恒性）——均随算力呈可预测的幂律改善。
+2. **IsoFLOP 算力缩放定律与涌现物理性质**：在总算力 $`C = 6ND \in [3\times 10^{19},\, 3\times 10^{21}]`$ FLOPs（守恒微调因二阶反传为 $`12ND`$）上扫描 72M–3.3B 模型，验证损失沿 $`\log N`$ 呈抛物线，极小值外推到 $`\mathcal{O}(10^{22})`$ FLOPs 得出最优参数量约 **1.6B**（分子偏好 **1.5B**，周期体系偏好 **2.3B**——因无边主干需更宽隐状态分辨多周期像叠加且晶体数据冗余度更高），从而确定 **1.62B Teacher**。未被显式优化的旋转等变性与力场 Jacobian 反对称/对称比 $`\lVert J - J^\top \rVert_F / \lVert J + J^\top \rVert_F`$ 也随算力呈幂律改善。
 
 #### EN
 1. **Chemistry Difficulty Sampling (CommonChem: 543M structures, 37B atoms):** A 100k-step atom-balanced pilot run fits per-subset error power laws and extrapolates steps to reach half the best baseline's error (molecular OMol25 subsets require ~10× more steps than OMat24 crystals). Discounting high-redundancy relaxation trajectories gives integer weights $`w`$ (Table 7), shifting ωB97M-V / PBE / RPBE atom shares from **20% / 31% / 49%** raw to **61% / 15% / 24%** sampled.
-2. **IsoFLOP Compute Scaling:** Sweeping 72M–3.3B models over $`C = 6ND \in [3\times 10^{19},\, 3\times 10^{21}]`$ FLOPs traces parabolic IsoFLOP curves whose minima extrapolate to **~1.6B** optimal parameters at $`\mathcal{O}(10^{22})`$ FLOPs (**1.5B** molecular vs **2.3B** periodic), setting the **1.62B Teacher**. Even physical properties not explicitly penalized—rotational force cosine similarity and direct-force Jacobian non-conservativeness—improve predictably with scale.
+2. **IsoFLOP Compute Scaling & Emergent Physics:** Sweeping 72M–3.3B models over $`C = 6ND \in [3\times 10^{19},\, 3\times 10^{21}]`$ FLOPs ($`12ND`$ for conservative double-backward) traces parabolic IsoFLOP curves extrapolating to **~1.6B** optimal parameters at $`\mathcal{O}(10^{22})`$ FLOPs (**1.5B** molecular vs **2.3B** periodic, reflecting wider edge-free hidden capacity needed for periodic images and crystal redundancy), setting the **1.62B Teacher**. Emergent rotational cosine similarity and force-Jacobian non-conservativeness $`\lVert J - J^\top \rVert_F / \lVert J + J^\top \rVert_F`$ likewise improve as power laws with compute.
 
 ![Figure 9: Empirical difficulty-guided data sampling](docs/figures/fig09_difficulty_sampling.png)
 *图 9 / Figure 9：用 100k 步先导实验的幂律外推量化各化学子集学习难度，进而指导 CommonChem 采样配比。 / Extrapolated steps-to-target power laws from the 100k-step pilot run guiding CommonChem sampling rates. 来源 / Source: Qu et al. (2026), [arXiv:2612.35451](https://arxiv.org/abs/2612.35451), Fig. 9, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
@@ -171,7 +181,7 @@ E = \sum_{i=1}^{N}\Big[e_d^{\text{ref}}(z_i) + \mu_d + \sigma_d \sinh\!\big(\ope
 ```
 
 ```math
-\mathcal{L}_E = \frac{1}{\lvert \mathcal{B} \rvert} \sum_{s \in \mathcal{B}} \frac{N_s}{\max(N_s^{\text{heavy}}, 1)} \lvert \tilde{E}_s - \tilde{E}_s^{\text{DFT}} \rvert, \qquad \mathbf{m}(\mathbf{s}) = \left(s_{xx},\, s_{yy},\, s_{zz},\, \sqrt{2}\,s_{yz},\, \sqrt{2}\,s_{xz},\, \sqrt{2}\,s_{xy}\right)^\top
+\mathcal{L}_E = \frac{1}{\lvert \mathcal{B} \rvert} \sum_{k} c_k^E \sum_{s \in \mathcal{B}_k} \frac{N_s}{\max(N_s^{\text{heavy}}, 1)} \lvert \tilde{E}_s - \tilde{E}_s^{\text{DFT}} \rvert, \qquad \mathbf{m}(\mathbf{s}) = \left(s_{xx},\, s_{yy},\, s_{zz},\, \sqrt{2}\,s_{yz},\, \sqrt{2}\,s_{xz},\, \sqrt{2}\,s_{xy}\right)^\top
 ```
 
 ```math
@@ -179,40 +189,42 @@ E = \sum_{i=1}^{N}\Big[e_d^{\text{ref}}(z_i) + \mu_d + \sigma_d \sinh\!\big(\ope
 ```
 
 #### 中文
-- **能量与重尾压缩（Eq. 5–10, 21，`stacked_loss.py`, `_heads/stacked.py`）**：每原子输出 $`\epsilon_i`$ 先硬钳位到 $`[-6, 6]`$，在 **fp64** 下按原子求和以保持尺寸广延性（输出头下投影带 μP 风格缩放 `head_down_mult = 0.1`），能量损失按 $`N_s / \max(N_s^{\text{heavy}}, 1)`$ 加权以防富氢分子权重过小。
-- **力与应力损失（直接预训练 vs 守恒微调）**：直接预训练（`phase1.yaml`）对力做旋转等变范数压缩 $`T(\mathbf{f}_i) = \frac{\mathbf{f}_i}{\lVert \mathbf{f}_i \rVert_2}\operatorname{arcsinh}\!\left(\frac{\lVert \mathbf{f}_i \rVert_2}{\sigma_d^F}\right)`$（在 $`\le 10^{-8}`$ 平滑回退线性）并对 Voigt-6 应力做逐分量 `arcsinh`；守恒微调（`grad.yaml`、`stacked_loss.py` L188–213）移除 `arcsinh`，直接惩罚物理单位（eV/Å）的力欧氏误差，并将 Voigt-6 应力通过 `voigt6_to_mandel` 转为 **Mandel 坐标** $`\mathbf{m}(\mathbf{s})`$ 再取 L2 范数（严格等于旋转不变 Frobenius 范数 $`\lVert \mathbf{S} \rVert_F`$，论文未写此步）。
-- **最终层特征蒸馏（Eq. 11，`src/chi/distill/distill.py`）**：学生对齐冻结教师的最终 Post-RMSNorm 原子隐状态 $`\mathbf{h}_i^T`$（分母方差经 `detach()` 并加 `1e-6` 下界，训练后丢弃线性投影 $`W`$）。**论文 vs 配置差异**：论文 App. C.4 声称两阶段均为 $`\lambda = 10`$，但仓库实际配置中 **Phase 1（直接蒸馏）为 `coef: 100`（$`\lambda = 100`$）**，仅 **Phase 2（守恒蒸馏）为 `coef: 10`（$`\lambda = 10`$）**。
-- **实际三阶段训练**：除论文 Table 8 的 Stage 1（`commonchem.yaml`，2M 步直接力 bf16）与 Stage 2a（`commonchem_gradft.yaml`，1M 步守恒力 bf16）外，代码还包含 **Stage 2b（`commonchem_gradft_high_precision.yaml`）**：20,000 步高精度守恒精调（`six_term` + `bf16w`，`compiled_force_vjp: false`，线性 LR `1e-6 -> 0`）。
+- **能量与重尾压缩（Eq. 5–10, 21，`stacked_loss.py`, `_heads/stacked.py`）**：每原子输出 $`\epsilon_i`$ 先硬钳位到 $`[-6, 6]`$，在 **fp64** 下按原子求和以保持尺寸广延性（输出头下投影带 μP 风格缩放 `head_down_mult = 0.1`），能量损失按 $`N_s / \max(N_s^{\text{heavy}}, 1)`$ 加权并除以全局样本数 $`\lvert \mathcal{B} \rvert`$（元素参考能在损失侧由 `BatchedTransform.normalize_targets` 实时扣除）。
+- **力、Mandel 应力与 `CompiledForceVjp`**：直接预训练（`phase1.yaml`）对力做旋转等变 `arcsinh_norm`（在 $`\le 10^{-8}`$ 平滑回退线性）并对 Voigt-6 应力做逐分量 `arcsinh`；守恒微调（`grad.yaml`、`stacked_loss.py` L188–213）移除 `arcsinh`，直接惩罚物理单位（eV/Å）力误差，并将 Voigt-6 应力通过 `voigt6_to_mandel` 转为 **Mandel 坐标** $`\mathbf{m}(\mathbf{s})`$ 再取 L2 范数（严格等于旋转不变 Frobenius 范数 $`\lVert \mathbf{S} \rVert_F`$，论文未写此步）。在 Stage 2a 中，`_training/force_vjp.py:CompiledForceVjp` 用 `torch.func.vjp` 在 $`\mathbf{h}^{(20)}`$ 处切分链式法则，使守恒力的双重反向传播得以整图 `torch.compile`。
+- **最终层特征蒸馏与联合蒸馏（Eq. 11，`distill.py`, `multi_student.py`）**：学生对齐冻结教师的最终 Post-RMSNorm 原子隐状态 $`\mathbf{h}_i^T`$（分母方差经 `detach()` 并加 `1e-6` 下界，训练后丢弃线性投影 $`W`$），Medium 与 Small 通过 `ToolkitMultiStudent` 共享单次教师前向与 CUDA-graph 池。**论文 vs 配置差异**：论文 App. C.4 声称两阶段均为 $`\lambda = 10`$，实际配置中 **Phase 1（直接蒸馏）为 `coef: 100`**，仅 **Phase 2（守恒蒸馏）为 `coef: 10`**。
+- **实际三阶段训练**：除 Table 8 的 Stage 1（`commonchem.yaml`，2M 直接 bf16）与 Stage 2a（`commonchem_gradft.yaml`，1M 守恒 bf16）外，代码还包含 **Stage 2b（`commonchem_gradft_high_precision.yaml`）**：20,000 步高精度守恒精调（`six_term` + `bf16w`，显式关闭 `compiled_force_vjp: false` 以保 eager `bf16w` 数值，线性 LR `1e-6 -> 0`）。
 
 #### EN
-- **Extensive fp64 energy & heavy-atom weighting (Eqs. 5–10, 21):** Per-atom outputs $`\epsilon_i`$ are clamped to $`[-6, 6]`$, mapped via $`\sigma_d\sinh(\epsilon_i)+\mu_d`$, and summed in **fp64** (with `head_down_mult = 0.1` on the head down-projection). The compressed energy error is weighted by $`N_s / \max(N_s^{\text{heavy}}, 1)`$ so hydrogen-rich molecules are not underweighted.
-- **Direct vs conservative forces & Mandel stress:** Direct pre-training (`phase1.yaml`) uses rotation-equivariant `arcsinh_norm` on forces (with `eps = 1e-8` linear fallback at zero) and component-wise `arcsinh` on Voigt-6 stress; conservative fine-tuning (`grad.yaml`, `stacked_loss.py` L188–213) drops `arcsinh`, penalizes raw eV/Å force norms, and converts Voigt-6 stress via `voigt6_to_mandel` into **Mandel coordinates** $`\mathbf{m}(\mathbf{s})`$ so $`\lVert \mathbf{m}(\mathbf{s}) \rVert_2 = \lVert \mathbf{S} \rVert_F`$ is strictly rotation-invariant (undocumented in the paper).
-- **Distillation (Eq. 11) & actual 3-stage recipe:** Students align final post-RMSNorm atomic embeddings $`\mathbf{h}_i^T`$ through a discarded linear adapter $`W`$ (mean variance detached with `1e-6` floor in `distill.py`). *Config discrepancy:* YAML configs use **$`\lambda = 100`$** (`coef: 100`) in Phase 1 direct distillation and **$`\lambda = 10`$** (`coef: 10`) only in Phase 2 conservative distillation (paper App. C.4 states $`\lambda = 10`$ in both). Beyond Stage 1 (`commonchem.yaml`, 2M direct bf16) and Stage 2a (`commonchem_gradft.yaml`, 1M conservative bf16), configs include **Stage 2b** (`commonchem_gradft_high_precision.yaml`, 20k steps in `six_term` + `bf16w`, `compiled_force_vjp: false`, linear LR `1e-6 -> 0`).
+- **Extensive fp64 energy & heavy-atom weighting (Eqs. 5–10, 21):** Per-atom outputs $`\epsilon_i`$ are clamped to $`[-6, 6]`$, mapped via $`\sigma_d\sinh(\epsilon_i)+\mu_d`$, and summed in **fp64** (with `head_down_mult = 0.1` on down-proj; element refs subtracted loss-side via `BatchedTransform.normalize_targets`). Errors are weighted by $`N_s / \max(N_s^{\text{heavy}}, 1)`$ over global batch size $`\lvert \mathcal{B} \rvert`$.
+- **Forces, Mandel stress & `CompiledForceVjp`:** Direct pre-training uses `arcsinh_norm` (`eps = 1e-8` fallback) on forces and component-wise `arcsinh` on Voigt-6 stress; conservative fine-tuning drops `arcsinh`, penalizes raw eV/Å force norms, and applies `voigt6_to_mandel` (`stacked_loss.py` L188–213) so $`\lVert \mathbf{m}(\mathbf{s}) \rVert_2 = \lVert \mathbf{S} \rVert_F`$ is strictly rotation-invariant (undocumented in paper). Stage 2a compiles conservative double-backward via `CompiledForceVjp` (`torch.func.vjp` cut at $`\mathbf{h}^{(20)}`$).
+- **Distillation (Eq. 11) & actual 3-stage recipe:** Students align final post-RMSNorm $`\mathbf{h}_i^T`$ through a discarded linear adapter $`W`$ (`var.detach() + 1e-6`), with Medium + Small sharing one Teacher pass via `ToolkitMultiStudent`. *Config discrepancy:* Phase 1 YAML uses **$`\lambda = 100`$** (`coef: 100`) and only Phase 2 uses **$`\lambda = 10`$** (`coef: 10`; paper App. C.4 says 10 in both). Beyond Stage 1 (2M direct) and Stage 2a (1M conservative), configs include **Stage 2b** (`commonchem_gradft_high_precision.yaml`, 20k steps in `six_term` + `bf16w`, `compiled_force_vjp: false`, linear LR `1e-6 -> 0`).
 
 ---
 
-### 2.5 硬件原生 `bf16x6` / `bf16x3` 内核与十亿原子模拟 / Hardware-Native `bf16x6` / `bf16x3` Kernels & Billion-Atom MD
+### 2.5 硬件原生 `bf16x6` / `bf16x3` 内核误差界与十亿原子域分解 / `bf16x6` / `bf16x3` Kernels & Billion-Atom DD
 
 ```math
-a_0 = \operatorname{bf16}(a), \qquad a_1 = \operatorname{bf16}(a - a_0), \qquad a_2 = \operatorname{bf16}(a - a_0 - a_1), \qquad a = a_0 + a_1 + a_2
+a_0 = \operatorname{bf16}_{\text{RNE}}(a), \qquad a_1 = \operatorname{bf16}_{\text{RNE}}(a - a_0), \qquad a_2 = \operatorname{bf16}_{\text{RNE}}(a - a_0 - a_1), \qquad a = a_0 + a_1 + a_2
 ```
 
 ```math
-a \cdot b \approx (a_2 b_0 + a_1 b_1 + a_0 b_2) + (a_1 b_0 + a_0 b_1) + a_0 b_0
+a \cdot b \approx \underbrace{(a_2 b_0 + a_1 b_1 + a_0 b_2)}_{O(2^{-16})} + \underbrace{(a_1 b_0 + a_0 b_1)}_{O(2^{-8})} + \underbrace{a_0 b_0}_{O(1)}, \qquad \lvert a_2 b_1 + a_1 b_2 + a_2 b_2 \rvert \le (2^{-23} + 2^{-32})\lvert a_0 b_0 \rvert \approx \epsilon_{\text{fp32}}\lvert a b \rvert
 ```
 
 #### 中文
-为在高速 bf16 Tensor Core 上恢复 fp32 级守恒力与 $`\sim 10^{-6}\text{ eV/atom/ps}`$ NVE 能量守恒，上游 `nvalchemi_models/_kernels/fastf32/bf16x6/` 将任意 fp32 激活 $`a`$ 经三次 RNE 残差取整无损拆分为 3 个 bf16 分量（覆盖全部 24 位尾数）：
-- **注意力内核（`bf16x6` / `six_term`，`bf16x6/mma.py` L29–82）**：在 $`3 \times 3 = 9`$ 个乘积中**保留最大的 6 项、舍弃最小的 3 项**（$`a_2 b_1,\, a_1 b_2,\, a_2 b_2`$），并按从小到大顺序累加进 fp32 累加器。
-- **线性层内核（`bf16x3` / `bf16w`）**：权重保留单 bf16（$`w_0`$），仅激活分 3 段，每次线性投影仅需 **3 次 bf16 Tensor Core GEMM**（输出头和嵌入读取仍使用 `six_term`）。
+为在高速 bf16 Tensor Core 上恢复 fp32 级守恒力与 $`\sim 10^{-6}\text{ eV/atom/ps}`$ NVE 能量守恒，上游 `nvalchemi_models/_kernels/fastf32/bf16x6/` 将任意 fp32 激活 $`a`$ 经三次 RNE 残差取整无损拆分为 3 个 bf16 分量（$`8 + 8 + 8 = 24`$ 位精确覆尽 fp32 尾数）：
+- **注意力 `bf16x6`（`bf16x6/mma.py` L29–82）**：保留 9 个乘积中最大的 **6 项**、丢弃最小的 **3 项**（$`a_2 b_1,\, a_1 b_2,\, a_2 b_2`$，其截断上界 $`\approx 1.19 \times 10^{-7}\lvert ab \rvert`$ 恰好等于 fp32 机器精度），并严格按 **从小到大**（$`O(2^{-16}) \to O(2^{-8}) \to O(1)`$）顺序累加防止 fp32 累加器吞噬低位。
+- **线性层 `bf16x3`（`bf16w`）**：权重保留单 bf16（$`w_0`$），仅激活分 3 段，每次线性投影仅需 **3 次 bf16 Tensor Core GEMM**（输出头和嵌入读取保持 `six_term`）。
+- **10 亿原子水滴的三级系统加速**：(1) **21-bit 3D 希尔伯特空间重排**（`spatial_sort.py` 实测比随机原子序快 **12.7×@20k**、**124×@200k**）；(2) 零 `nonzero` 静态 CUDA-graph **Tile CSR** 与 3D 空间哈希（`tiles/csr.py`）；(3) 128 对齐 **`StaticHaloExchange`**（`halo_exchange.py`，`STATIC_CAPACITY_MARGIN = 1.15`），在单机架 72× GB300 NVL72 上以 ~1,400 万原子/卡实现 10 亿原子动力学模拟。
 
 > [!CAUTION]
 > **确认论文勘误 / Confirmed Paper Erratum (Fig. 11d caption)**：论文图 11d 图注误写为 *"drop 6 of the 9 operations (keeping only high-high, and high-low computations)"*（写成丢 6 留 3）；实际正文 Sec. III.5（*"the six largest of the nine pairwise products"*）与真实 CuTe 内核源码 `bf16x6/mma.py` L29–82 均为 **保留 6 项、丢弃 3 项**。 / Paper Fig. 11d caption erroneously writes *"drop 6 of the 9 operations"*; Sec. III.5 and `bf16x6/mma.py` L29–82 confirm **keeping 6 and dropping 3**.
 
 #### EN
-To recover fp32-accurate conservative forces and $`\sim 10^{-6}\text{ eV/atom/ps}`$ NVE energy drift on bf16 Tensor Cores, `_kernels/fastf32/bf16x6/` splits each fp32 activation into 3 RNE bf16 limbs covering all 24 significand bits ($`a = a_0 + a_1 + a_2`$):
-- **Attention (`bf16x6` / `six_term`, `bf16x6/mma.py` L29–82):** Retains the **6 largest** of 9 products accumulated smallest-to-largest and drops the **3 smallest** ($`a_2 b_1,\, a_1 b_2,\, a_2 b_2`$).
-- **Decoder linear layers (`bf16x3` / `bf16w`):** Weights stay single-bf16 ($`w_0`$) while activations use all 3 limbs (**3 bf16 Tensor Core GEMMs** per linear layer; output heads and embedding readouts still use `six_term`).
+To recover fp32-accurate conservative forces and $`\sim 10^{-6}\text{ eV/atom/ps}`$ NVE drift on bf16 Tensor Cores, `_kernels/fastf32/bf16x6/` splits each fp32 activation into 3 RNE bf16 limbs covering all 24 significand bits ($`a = a_0 + a_1 + a_2`$):
+- **Attention (`bf16x6`, `bf16x6/mma.py` L29–82):** Keeps the **6 largest** of 9 products accumulated strictly **smallest-to-largest** ($`O(2^{-16}) \to O(2^{-8}) \to O(1)`$) to prevent accumulator swamping; the 3 dropped terms sum to $`\le (2^{-23} + 2^{-32})\lvert a_0 b_0 \rvert \approx \epsilon_{\text{fp32}}\lvert ab \rvert`$.
+- **Decoder linear layers (`bf16x3` / `bf16w`):** Single-bf16 weights ($`w_0`$) × 3-limb activations (**3 Tensor Core GEMMs** per layer; heads and embedding readouts stay `six_term`).
+- **Billion-atom water MD pipeline:** Combines **21-bit 3D Hilbert sorting** (`spatial_sort.py`: **12.7×** faster than random order at 20k atoms, **124×** at 200k), zero-`nonzero` CUDA-graph **Tile CSR** / 3D spatial hash (`tiles/csr.py`), and 128-aligned **`StaticHaloExchange`** (`halo_exchange.py`) to run **1B atoms** (~14M/GPU) on one 72-GPU GB300 NVL72 rack.
 
 ![Figure 11: Hardware MFU, MD throughput, and 3-limb bf16x6/bf16x3 Tensor Core decomposition](docs/figures/fig11_hardware_kernels.png)
 *图 11 / Figure 11：(a) 训练/推理 MFU（最高达 UMA 的 50×）；(b) 水滴 MD 模拟速度（ns/day）与单卡显存上限（比 UMA / MACE-POLAR-L 多装 100× 以上原子）；(c)–(e) 3-limb fp32 拆分与 Tensor Core 乘加策略（注意 d 图注“drop 6”系印错，实为留 6 丢 3）。 / (a) Training/inference MFU (up to 50× UMA); (b) Water-droplet MD throughput (ns/day) and single-GPU memory limits (>100× more atoms than UMA/MACE-POLAR-L); (c)–(e) 3-limb fp32 decomposition and Tensor Core MMA strategy (erratum: Fig. 11d caption says "drop 6", actual kernel keeps 6 and drops 3). 来源 / Source: Qu et al. (2026), [arXiv:2612.35451](https://arxiv.org/abs/2612.35451), Fig. 11, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
@@ -222,21 +234,33 @@ To recover fp32-accurate conservative forces and $`\sim 10^{-6}\text{ eV/atom/ps
 
 ---
 
-## 3. 跨领域实验结果 / Cross-Domain Results
+## 3. 跨领域定量实验结果 / Cross-Domain Quantitative Results
 
 ### 3.1 分子、液体与分子晶体 / Molecules, Liquids & Molecular Crystals
 
+#### 核心定量对比（论文 Table 1 & Table 2） / Key Quantitative Highlights (Tables 1 & 2)
+
+| 模型 / Model | OMol25 平均排名<br>Avg. Rank ↓ | IE/EA<br>[meV] ↓ | Spin gap<br>[meV] ↓ | Dist. scaling<br>[meV] ↓ | Lig. pocket<br>[meV] ↓ | X23b OMol+D4rev $`E_{\text{latt}}`$ <br>[kcal/mol] ↓ | X23b OMC $`V`$ <br>[%] ↓ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **χ₀ T (1.62B)** | **1.7** | **103** | **138** | 13.4 | **15.9** | 0.98 | 4.00 |
+| **χ₀ L (399M)** | 3.7 | 116 | 156 | 17.4 | 22.4 | **0.95** | 4.08 |
+| **χ₀ M (153M)** | 5.7 | 147 | 192 | 21.8 | 40.5 | 0.99 | 4.33 |
+| **χ₀ S (74M)** | 8.1 | 182 | 242 | 29.1 | 82.3 | 1.02 | 4.46 |
+| UMA-M-1.1 | 5.3 | 136 | 335 | 138 | 76.8 | — | 5.12 |
+| UMA-S-1.2 / 1.2.1 | 6.3 | 177 | 247 | 32.2 | 66.6 | 1.05 | **2.05** |
+| MACE-POLAR-1-L *(mol-only)* | 9.6 | 319 | 447 | 17.9 | 164 | — | — |
+
 #### 中文
-- **OMol25 榜单（Table 1）**：χ₀ T 以平均排名 **1.7** 登顶（UMA-M-1.1 为 5.3，UMA-S-1.2 为 6.3），在电离能/电子亲和势（103 meV）、自旋能隙（138 meV）、长程距离标度（13.4 meV）与配体–口袋作用（15.9 meV）上优势尤为显著；且作者复算 DFT 证实弛豫任务 >70% 表面误差来自找到了比参考 DFT 能量更低的局部极小值。
+- **OMol25 榜单（Table 1）**：χ₀ T 以平均排名 **1.7** 登顶，在带电体系（IE/EA 103 meV）、高自旋能隙（138 meV）、长程距离标度（13.4 meV）与配体–口袋作用（15.9 meV）上优势尤为显著；作者复算 DFT 证实弛豫任务 >70% 表面误差来自找到了比参考 DFT 能量更低的局部极小值。
 - **95 项耦合簇 / QMC / 实验基准**：整体误差低于 UMA 与专攻分子且显式建模极化/电荷自旋的 MACE-POLAR-L。
-- **1 ns NPT 液体与电解质密度（Fig. 3）**：尽管 OMol25 训练数据不含应力标签，通过晶胞应变求导得到的守恒应力在 62 种有机液体和 16 种电解质上均与实验高度吻合；且 74M χ₀ S 以 10× 于 UMA-1.2 的速度达到最低平均误差，D4 替换 VV10 色散后可显著消除系统密度偏差。
-- **X23b 分子晶体（Fig. 4, Table 2）**：OMC 头（有应力监督）晶胞体积误差更低（4.00%–4.46%，其中 χ₀ T 为 4.00%），OMol+D4rev 头晶格能 MAE 低至 **0.95–1.02 kcal/mol**。
+- **1 ns NPT 液体与电解质密度（Fig. 3）**：尽管 OMol25 训练数据不含应力标签，通过晶胞应变求导得到的守恒应力在 62 种有机液体和 16 种电解质上均与实验高度吻合；74M χ₀ S 以 10× 于 UMA-1.2 的速度达到最低平均误差，D4 替换 VV10 色散后可显著消除系统密度偏差。
+- **X23b 分子晶体（Fig. 4, Table 2）**：OMC 头（有应力监督）晶胞体积误差更低（4.00%–4.46%），OMol+D4rev 头晶格能 MAE 低至 **0.95–1.02 kcal/mol**。
 
 #### EN
-- **OMol25 Leaderboard (Table 1):** χ₀ T achieves **1.7** average rank (vs 5.3 for UMA-M-1.1 and 6.3 for UMA-S-1.2), excelling on IE/EA (103 meV), spin gaps (138 meV), long-range distance scaling (13.4 meV), and ligand–pocket interactions (15.9 meV). Re-running DFT shows >70% of apparent relaxation errors occur because χ₀ locates deeper local minima than the reference.
+- **OMol25 Leaderboard (Table 1):** χ₀ T tops the leaderboard (**1.7** average rank), excelling on IE/EA (103 meV), spin gaps (138 meV), long-range distance scaling (13.4 meV), and ligand–pocket interactions (15.9 meV). Re-running DFT shows >70% of apparent relaxation errors occur because χ₀ locates deeper local minima than the reference.
 - **95 Coupled-Cluster / QMC / Experimental Benchmarks:** Beats UMA and molecule-only MACE-POLAR-L (which explicitly models polarization, charge, and spin) on average across coupled-cluster and experimental evaluations.
 - **1 ns NPT Liquid & Electrolyte Densities (Fig. 3):** Accurately predicts 1 ns NPT densities across 62 organic liquids and 16 electrolytes via strain-differentiated stress despite zero molecular stress labels during training; 74M χ₀ S achieves the lowest average error while running 10× faster than UMA-1.2, and replacing VV10 with D4 dispersion reduces systematic density bias.
-- **X23b Molecular Crystals (Fig. 4, Table 2):** The stress-supervised OMC head achieves lower relaxed cell-volume error (4.00%–4.46%, with χ₀ T at 4.00%), while the OMol+D4rev head reaches **0.95–1.02 kcal/mol** lattice-energy MAE.
+- **X23b Molecular Crystals (Fig. 4, Table 2):** The stress-supervised OMC head achieves lower relaxed cell-volume error (4.00%–4.46%), while the OMol+D4rev head reaches **0.95–1.02 kcal/mol** lattice-energy MAE.
 
 ![Figure 2: OMol25 leaderboard and coupled-cluster evaluations](docs/figures/fig02_omol_ccsd.png)
 *图 2 / Figure 2：OMol25 榜单（高自旋、带电、长程相互作用）及代表性耦合簇 / 实验分子评估对比。 / OMol25 leaderboard performance (high spin, charge, long-range interactions) and representative coupled-cluster & experimental benchmarks. 来源 / Source: Qu et al. (2026), [arXiv:2612.35451](https://arxiv.org/abs/2612.35451), Fig. 2, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
@@ -249,13 +273,24 @@ To recover fp32-accurate conservative forces and $`\sim 10^{-6}\text{ eV/atom/ps
 
 ### 3.2 催化、固液界面与体相材料 / Catalysis, Interfaces & Bulk Materials
 
+#### 核心定量对比（论文 Table 3 & Table 4） / Key Quantitative Highlights (Tables 3 & 4)
+
+| 模型 / Model | OC25 溶剂吸附<br>Solvent [meV] ↓ | OC25 伪溶剂化能<br>Pseudo-solv. [meV] ↓ | 24 NEB 反应能垒<br>Barrier [meV] ↓ | MatCalc r2SCAN $`E_f`$ <br>[meV/at.] ↓ | MatCalc r2SCAN $`E_{\text{ads}}`$ <br>[eV] ↓ | MatCalc Expt. $`\Delta H_f`$ <br>[meV/at.] ↓ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **χ₀ T (1.62B)** | **51** | **51** | **34.1** | 26.2 | **0.0780** | 62.0 |
+| **χ₀ L (399M)** | 63 | 59 | 45.1 | **22.4** | 0.107 | 61.1 |
+| **χ₀ M (153M)** | 87 | 70 | 43.2 | 26.2 | 0.108 | **60.4** |
+| **χ₀ S (74M)** | 106 | 89 | 66.7 | 29.3 | 0.113 | 62.8 |
+| UMA-S-1.2.1 (FT r2SCAN) | 56 | 104 | 57.6 | 105 | 0.350 | 86.2 |
+| MACE-MatPES-r2SCAN | — | — | — | 47.9 | 0.350 | 67.0 |
+
 #### 中文
 - **催化（OC25，Fig. 6 & Fig. 12, Table 3）**：伪溶剂化能 MAE **51 meV**（UMA-S-1.2.1 为 104 meV，误差减半）；24 个显式水相表面断键 CI-NEB 反应能垒 MAE **34.1 meV** vs UMA-S-1.2.1 **57.6 meV**（降低 **40.7%**，$`p = 0.0065`$）；100 ps 固液界面 NVT 准确复现 AIMD 轴向水密度分层，8 ns Cu(100) 界面元动力学复现 Cs 阳离子促进 CO 二聚化的自由能垒降低。
-- **体相材料（MatCalc，Fig. 7, Table 4）**：仅用 **1 小时（5k 步）秩-16 LoRA + 新输出头**适配 r2SCAN（完全保留通用基座权重，无需像 UMA 那样全参数微调），在 MatCalc r2SCAN 平均误差中排名第一（例如全家族 T/L/M/S 形成能 MAE **22.4–29.3 meV/atom**，vs UMA-S-1.2.1 FT 的 105 meV/atom）；同时诚实指出所有模型在实验材料性质上仍受限于数据多样性。
+- **体相材料（MatCalc，Fig. 7, Table 4）**：仅用 **1 小时（5k 步）秩-16 LoRA + 新输出头**适配 r2SCAN（完全保留通用基座权重，无需像 UMA 那样全参数微调），在 MatCalc r2SCAN 平均误差中排名第一（全家族 T/L/M/S 形成能 MAE **22.4–29.3 meV/atom**，vs UMA-S-1.2.1 FT 的 105 meV/atom）；同时诚实指出所有模型在实验材料性质上仍受限于数据多样性。
 
 #### EN
 - **Catalysis (OC25, Figs. 6 & 12, Table 3):** Cuts pseudo-solvation MAE in half (**51 meV** vs 104 meV for UMA-S-1.2.1) and reduces 24 solvated surface CI-NEB reaction barrier MAE by **40.7%** (**34.1 meV** vs 57.6 meV, $`p = 0.0065`$), while reproducing AIMD interfacial water layering (100 ps NVT) and Cs-promoted CO dimerization free-energy profiles on Cu(100) (8 ns metadynamics).
-- **Bulk Materials (MatCalc, Fig. 7, Table 4):** Adapts to r2SCAN in **under 1 hour (5k steps)** via rank-16 LoRA + a new output head without touching base weights, achieving the lowest average r2SCAN error on MatCalc (e.g., **22.4–29.3 meV/atom** formation energy MAE across χ₀ T/L/M/S vs 105 meV/atom for UMA-S-1.2.1 FT), while honestly noting data-limited errors vs experiment across all models.
+- **Bulk Materials (MatCalc, Fig. 7, Table 4):** Adapts to r2SCAN in **under 1 hour (5k steps)** via rank-16 LoRA + a new output head without touching base weights, achieving the lowest average r2SCAN error on MatCalc (**22.4–29.3 meV/atom** formation energy MAE across χ₀ T/L/M/S vs 105 meV/atom for UMA-S-1.2.1 FT), while honestly noting data-limited errors vs experiment across all models.
 
 ![Figure 6: Catalysis pseudo-solvation energies and NEB reaction barriers](docs/figures/fig06_catalysis.png)
 *图 6 / Figure 6：OC25 伪溶剂化能误差（a）与 24 个显式水相表面断键 NEB 反应能垒预测（b，χ₀ MAE 34.1 meV vs UMA-S-1.2.1 57.6 meV）。 / OC25 pseudo-solvation energy errors (a) and 24 solvated surface bond-cleavage NEB activation barriers (b, χ₀ MAE 34.1 meV vs UMA-S-1.2.1 57.6 meV). 来源 / Source: Qu et al. (2026), [arXiv:2612.35451](https://arxiv.org/abs/2612.35451), Fig. 6, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
@@ -270,9 +305,9 @@ To recover fp32-accurate conservative forces and $`\sim 10^{-6}\text{ eV/atom/ps
 
 ## 4. 精读勘误与论文↔代码差异 / Errata & Paper-vs-Code Discrepancies
 
-下表汇总我们对照 `arXiv:2612.35451`、`ASK-Berkeley/chi` 与 `nvalchemi-models@chi-model` 核实的关键发现（完整 10 项含行号证据见 [`docs/ARCHITECTURE.md#7`](docs/ARCHITECTURE.md#7-精读发现与勘误--careful-read-findings--errata)）：
+下表汇总我们对照 `arXiv:2612.35451`、`ASK-Berkeley/chi` 与 `nvalchemi-models@chi-model` 核实的关键发现（完整 12 项含行号证据见 [`docs/ARCHITECTURE.md#8`](docs/ARCHITECTURE.md#8-精读发现与勘误12-项源码实证--careful-read-findings--errata)）：
 
-**EN:** Key verified discrepancies and paper errata found by reading the paper alongside both repositories (full 10-item audit with exact line numbers in [`docs/ARCHITECTURE.md#7`](docs/ARCHITECTURE.md#7-精读发现与勘误--careful-read-findings--errata)):
+**EN:** Key verified discrepancies and paper errata found by reading the paper alongside both repositories (full 12-item audit with exact line numbers in [`docs/ARCHITECTURE.md#8`](docs/ARCHITECTURE.md#8-精读发现与勘误12-项源码实证--careful-read-findings--errata)):
 
 | 发现 / Finding | 论文说法 / Paper | 代码与配置实情 / Actual Code & Configs |
 | :--- | :--- | :--- |
@@ -280,8 +315,8 @@ To recover fp32-accurate conservative forces and $`\sim 10^{-6}\text{ eV/atom/ps
 | **蒸馏权重 $`\lambda`$**<br>Distillation $`\lambda`$ | App. C.4 称两阶段均为 $`\lambda = 10`$ <br>App. C.4 states $`\lambda = 10`$ in both phases | YAML 配置中 **Phase 1（直接蒸馏）为 `coef: 100`**，仅 Phase 2 为 `coef: 10`<br>Phase 1 configs use `coef: 100`; only Phase 2 uses `coef: 10` |
 | **隐藏第三训练阶段**<br>3rd Training Stage | Table 8 仅列 2M 直接 + 1M 守恒<br>Table 8 lists only 2M direct + 1M conservative | 配置多出 **Stage 2b** (`commonchem_gradft_high_precision.yaml`)：20k 步 `six_term`+`bf16w` 精调（`compiled_force_vjp: false`）<br>Adds 20k-step Stage 2b in `six_term` + `bf16w` (eager autograd) |
 | **Mandel 应力损失**<br>Mandel Stress Loss | App. C.3 仅称 Voigt-6 欧氏范数<br>App. C.3 describes Voigt-6 Euclidean norm | 守恒阶段通过 `voigt6_to_mandel`（非对角乘 $`\sqrt{2}`$）实现**严格旋转不变 Frobenius 范数**<br>Conservative stage applies `voigt6_to_mandel` for exact rotation-invariant $`\lVert \mathbf{S} \rVert_F`$ |
-| **包络热启与冻结**<br>Envelope Init & Freeze | 称 5 Å 初始化、守恒阶段冻结<br>Says 5 Å init and frozen in conservative FT | `commonchem.yaml` 载入 `envelope_100k.json` 热启（3.97–29.0 Å）；守恒阶段用 `peak_lr: 1e-12` 冻结<br>Warm-starts from `envelope_100k.json` (3.97–29.0 Å); freezes via `peak_lr: 1e-12` |
-| **QK-Norm WD 与宽注意力**<br>QK-Norm WD & Wide Attn | 称仅权重矩阵有 0.01 WD<br>Says 0.01 WD on weight matrices only | `wd_policy` 对 **QK-RMSNorm 同样做 0.01 WD**；Teacher 注意力总宽 **3072 > 隐宽 2048**<br>`wd_policy` also decays 1D QK-RMSNorm scales; Teacher attn width is **3072 > 2048** |
+| **19→24 对齐与余量包 58**<br>24-Ch Pad & Pack 58 | 未提及补零；App. C.2 写 1,856 序列<br>Unmentioned pad; App. C.2 cites 1,856 seqs | `DIR_VALUE_PAD = 8` 补零至 24 避开 MAGMA `sgemm` 回退；`runconfig.py` 自动 `+1` 留余量包得 `58 × 32 = 1,856`<br>Pads 19→24 to avoid MAGMA `sgemm`; `runconfig.py` adds 1 headroom pack (`58 × 32 = 1,856`) |
+| **包络热启、QK-Norm WD**<br>Envelope & QK-Norm WD | 称 5 Å 初始化、仅权重矩阵有 0.01 WD<br>Says 5 Å init and 0.01 WD on weights only | `commonchem.yaml` 载入 `envelope_100k.json` 热启、`peak_lr: 1e-12` 冻结；`wd_policy` 对 **QK-RMSNorm 同样做 0.01 WD**<br>Warm-starts from `envelope_100k.json`, freezes at `1e-12`; `wd_policy` also decays QK-RMSNorm scales |
 
 ---
 
@@ -327,9 +362,9 @@ python chi-rs/bench.py
 | `ToolkitBatchSampler._prepare_batches` | $`N = 500{,}000`$ inline | 66.26 | 43.32 | **1.53×** | **bit-exact** |
 
 > **端到端收益诚实说明 / Honest End-to-End Scope**：
-> 1.62B Teacher 稳态训练以 GPU 稠密 Transformer 计算为主导（~300 ms/step），DataLoader 异步重叠了大部分 CPU 预处理，因此 `chi-rs` **不会**让 GPU 满载训练的端到端吞吐翻倍；它真正优化的是宿主机 DataLoader CPU 压力、`canonical_cell: true` 与高速小模型（Small/Medium）的喂料尾延迟，以及 epoch 索引冷启动时 ~1.1s+ 的 Numba/LLVM JIT 停顿，且完全不改动任何模型数值计算。
+> 1.62B Teacher 稳态训练以 GPU 稠密 Transformer 计算为主导（~300 ms/step），DataLoader 异步重叠了大部分 CPU 预处理，因此 `chi-rs` **不会**让 GPU 满载训练的端到端吞吐翻倍；它真正优化的是宿主机 DataLoader CPU 压力、`canonical_cell: true` 与高速小模型（Small/Medium）的喂料尾延迟，以及 epoch 索引冷启动时 ~1.1 s+ 的 Numba/LLVM JIT 停顿，且完全不改动任何模型数值计算。
 >
-> **EN:** Steady-state 1.62B Teacher training (~300 ms/step on 32× B300) is GPU-bound with asynchronous DataLoader overlap, so `chi-rs` will not double GPU-bound step/s. Its practical gains are lower host CPU load, reduced collation/Niggli tail latency (especially for `canonical_cell: true` periodic runs and fast distilled Small/Medium students), and eliminating ~1.1s+ cold Numba/LLVM JIT stalls—without altering a single floating-point model kernel.
+> **EN:** Steady-state 1.62B Teacher training (~300 ms/step on 32× B300) is GPU-bound with asynchronous DataLoader overlap, so `chi-rs` will not double GPU-bound step/s. Its practical gains are lower host CPU load, reduced collation/Niggli tail latency (especially for `canonical_cell: true` periodic runs and fast distilled Small/Medium students), and eliminating >1.1 s cold Numba/LLVM JIT stalls—without altering a single floating-point model kernel.
 
 ---
 
