@@ -5,6 +5,8 @@
 
 χ₀ (Chi) is a graph-free transformer interatomic potential for molecules, catalysts and materials. 
 
+<a href="https://github.com/FelixJiashengFu/chi#start-of-content" title="Open the repository and select Star at the top right"><img src=".github/star.svg" width="182" height="36" alt="Star this fork · chi"></a>
+
 - Paper: [χ₀: Empirical Laws Guide Atomistic Modeling at Scale](https://arxiv.org/abs/2612.35451)
 - Project page: <https://ask-berkeley.github.io/chi>
 - Model code and kernels: [nvalchemi-models](https://github.com/NVIDIA/nvalchemi-models) (`nvalchemi_models.models.chi`)
